@@ -151,6 +151,8 @@ export const apiService = {
   async discoverLeads(params: {
     location: string;
     category: string;
+    excludeNames?: string[];
+    excludePhones?: string[];
   }): Promise<{
     leads: Array<{
       id: string;
@@ -163,8 +165,30 @@ export const apiService = {
     provider: string;
   }> {
     const browserGeminiKey = import.meta.env.VITE_GEMINI_API_KEY;
+    const excludeNameSet = new Set(
+      (params.excludeNames ?? []).map((n) => n.toLowerCase().replace(/[^a-z0-9]/g, '')).filter(Boolean)
+    );
+    const excludePhoneSet = new Set(
+      (params.excludePhones ?? []).map((p) => p.replace(/\D/g, '').slice(-10)).filter((p) => p.length === 10)
+    );
 
-    // 1. Try backend /api/leads/discover with strict 3-second AbortController timeout
+    const filterUnseen = <
+      T extends { name: string; phone: string }
+    >(list: T[]): T[] => {
+      const batchNames = new Set(excludeNameSet);
+      const batchPhones = new Set(excludePhoneSet);
+      return list.filter((item) => {
+        const nk = item.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+        const pk = item.phone.replace(/\D/g, '').slice(-10);
+        if (!nk || batchNames.has(nk)) return false;
+        if (pk.length === 10 && batchPhones.has(pk)) return false;
+        batchNames.add(nk);
+        if (pk.length === 10) batchPhones.add(pk);
+        return true;
+      });
+    };
+
+    // 1. Try backend /api/leads/discover (Google Places or Gemini 2.5 Flash + Google Search) within 5s timeout
     try {
       const data = await postJson<{
         leads?: Array<{
@@ -176,42 +200,54 @@ export const apiService = {
           sourceMode: string;
         }>;
         provider?: string;
-      }>('/api/leads/discover', params, 3000);
+      }>('/api/leads/discover', params, 5000);
 
-      const safeLeads = Array.isArray(data?.leads) ? data.leads : [];
+      const safeLeads = filterUnseen(Array.isArray(data?.leads) ? data.leads : []);
       if (safeLeads.length > 0) {
         return {
           leads: safeLeads,
-          provider: data?.provider || 'AI Local Directory',
+          provider: data?.provider || 'Google Search (Gemini 2.5)',
         };
       }
     } catch {
-      // Fall through cleanly to optional browser Gemini (with 3s cap) or instant Smart Local Directory
+      // Fall through cleanly to optional browser Gemini (with 5s cap) or instant Smart Local Directory
     }
 
-    // 2. If VITE_GEMINI_API_KEY is configured in browser, try with strict 3s race timeout
+    // 2. If VITE_GEMINI_API_KEY is configured in browser, try with strict 5s race timeout
     if (typeof browserGeminiKey === 'string' && browserGeminiKey.trim().length > 0) {
       try {
         const timeoutPromise = new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('Client Gemini timeout')), 3000)
+          setTimeout(() => reject(new Error('Client Gemini timeout')), 5000)
         );
         const clientResult = await Promise.race([
           clientGeminiFallback.discoverLeads(params),
           timeoutPromise,
         ]);
-        if (Array.isArray(clientResult?.leads) && clientResult.leads.length > 0) {
-          return clientResult;
+        const safeClientLeads = filterUnseen(
+          Array.isArray(clientResult?.leads) ? clientResult.leads : []
+        );
+        if (safeClientLeads.length > 0) {
+          return {
+            leads: safeClientLeads,
+            provider: clientResult.provider || 'Google Search (Gemini 2.5)',
+          };
         }
       } catch {
         // Fall through to instant built-in Smart Local Directory
       }
     }
 
-    // 3. Immediate (<200ms) Smart Local Directory fallback returning 12 realistic location-specific leads
-    const smartLeads = generateSmartLocalLeads(params.location, params.category, 12);
+    // 3. Immediate (<100ms) dynamic randomized Smart Local Directory returning 12 brand-new, unseen leads
+    const smartLeads = generateSmartLocalLeads(
+      params.location,
+      params.category,
+      12,
+      params.excludeNames,
+      params.excludePhones
+    );
     return {
       leads: smartLeads,
-      provider: 'Smart Local Directory (Instant)',
+      provider: 'Smart Local Directory (Dynamic)',
     };
   },
 

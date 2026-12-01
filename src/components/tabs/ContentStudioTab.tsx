@@ -14,6 +14,7 @@ import type {
   CaptionVariation,
   ContentLanguage,
   ContentTone,
+  CreativeEnhancements,
   GeneratedAsset,
   MediaFormat,
 } from '../../types';
@@ -22,6 +23,10 @@ import { storageService } from '../../services/storageService';
 import { PRESET_BACKDROPS } from '../../services/festivalData';
 import { BrandOverlayCanvas } from '../BrandOverlayCanvas';
 import { PromoVideoCanvas } from '../PromoVideoCanvas';
+import {
+  CreativeAddonsPanel,
+  DEFAULT_CREATIVE_ENHANCEMENTS,
+} from '../CreativeAddonsPanel';
 
 interface ContentStudioTabProps {
   business: BusinessProfile;
@@ -40,7 +45,12 @@ export function ContentStudioTab({
   const [language, setLanguage] = useState<ContentLanguage>('Bilingual');
   const [tone, setTone] = useState<ContentTone>('Exciting');
   const [format, setFormat] = useState<MediaFormat>('Photo Banner');
-  const [videoAspect, setVideoAspect] = useState<'9:16' | '1:1'>('9:16');
+  const [enhancements, setEnhancements] = useState<CreativeEnhancements>(() => ({
+    ...DEFAULT_CREATIVE_ENHANCEMENTS,
+    websiteHandle: business.websiteUrl
+      ? business.websiteUrl.replace(/^https?:\/\//i, '').replace(/\/$/, '')
+      : '',
+  }));
 
   const [loadingCopy, setLoadingCopy] = useState(false);
   const [loadingImage, setLoadingImage] = useState(false);
@@ -94,7 +104,7 @@ export function ContentStudioTab({
                 businessName: business.name,
                 category: business.category,
                 tone,
-                aspectRatio: format === 'Short Promo Video' && videoAspect === '9:16' ? '9:16' : '1:1',
+                aspectRatio: enhancements.aspectRatio,
               })
               .catch((err) => {
                 onNotify(
@@ -157,7 +167,7 @@ export function ContentStudioTab({
         businessName: business.name,
         category: business.category,
         tone,
-        aspectRatio: format === 'Short Promo Video' && videoAspect === '9:16' ? '9:16' : '1:1',
+        aspectRatio: enhancements.aspectRatio,
       });
       setPosterImageUrl(img);
       onNotify('success', 'New AI visual generated', 'Applied to your brand canvas.');
@@ -266,27 +276,22 @@ export function ContentStudioTab({
           </div>
         </div>
 
+        <CreativeAddonsPanel
+          value={enhancements}
+          onChange={setEnhancements}
+          defaultWebsiteHint={
+            business.websiteUrl
+              ? business.websiteUrl.replace(/^https?:\/\//i, '').replace(/\/$/, '')
+              : 'e.g. jitcomputer.ct.ws'
+          }
+        />
+
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-          <div className="flex items-center gap-3">
-            {format === 'Short Promo Video' && (
-              <div className="flex items-center gap-2 text-xs">
-                <span className="font-semibold text-slate-600">Video Ratio:</span>
-                {(['9:16', '1:1'] as const).map((r) => (
-                  <button
-                    key={r}
-                    type="button"
-                    onClick={() => setVideoAspect(r)}
-                    className={`rounded border px-2.5 py-1 font-mono font-semibold ${
-                      videoAspect === r
-                        ? 'border-blue-700 bg-blue-50 text-blue-800'
-                        : 'border-slate-200 text-slate-600'
-                    }`}
-                  >
-                    {r}
-                  </button>
-                ))}
-              </div>
-            )}
+          <div className="flex items-center gap-2 text-xs text-slate-500">
+            <span>
+              Canvas: <strong className="text-slate-700">{enhancements.aspectRatio}</strong>
+              {format === 'Short Promo Video' ? ` · Audio: ${enhancements.musicMood}` : ''}
+            </span>
           </div>
 
           <div className="flex items-center gap-2.5">
@@ -426,6 +431,10 @@ export function ContentStudioTab({
           imageUrl={posterImageUrl}
           headline={activeCaption?.headline || topic}
           subtext={activeCaption?.cta || `${business.category} · ${business.address}`}
+          enhancements={enhancements}
+          onAspectChange={(ratio) =>
+            setEnhancements((prev) => ({ ...prev, aspectRatio: ratio }))
+          }
           onImageBackdropChange={setPosterImageUrl}
           onExportForSocial={(dataUrl) => {
             const text = activeCaption ? formatFullCaption(activeCaption) : topic;
@@ -447,7 +456,8 @@ export function ContentStudioTab({
             ]
           }
           cta={activeCaption?.cta || `Call / WhatsApp ${business.whatsappNumber} Now!`}
-          aspect={videoAspect}
+          aspect={enhancements.aspectRatio}
+          enhancements={enhancements}
         />
       )}
     </div>

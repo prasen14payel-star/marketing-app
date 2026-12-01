@@ -18,6 +18,23 @@ export type AutopilotContentMode =
   | 'Unique AI Short Video Every Time'
   | 'Alternating (Photo / Video)';
 
+export type CreativeFormatRatio = '1:1' | '9:16';
+export type VideoMusicMood =
+  | 'Upbeat Corporate'
+  | 'Festive Celebration'
+  | 'Modern Tech'
+  | 'Mute';
+
+export interface CreativeEnhancements {
+  offerBadge: string;
+  featureImageUrl: string;
+  highlights: [string, string, string];
+  ctaLabel: string;
+  websiteHandle: string;
+  aspectRatio: CreativeFormatRatio;
+  musicMood: VideoMusicMood;
+}
+
 export type DashboardTab =
   | 'studio'
   | 'autopilot'

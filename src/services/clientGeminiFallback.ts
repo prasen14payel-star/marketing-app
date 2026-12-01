@@ -21,7 +21,7 @@ async function generateClientTextWithFallback(
   contents: string,
   config?: Record<string, unknown>
 ) {
-  const models = ['gemini-2.5-flash', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+  const models = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-2.5-flash'];
   let lastErr: unknown;
 
   for (const model of models) {
@@ -54,6 +54,8 @@ export const clientGeminiFallback = {
   async discoverLeads(params: {
     location: string;
     category: string;
+    excludeNames?: string[];
+    excludePhones?: string[];
   }): Promise<{
     leads: Array<{
       id: string;
@@ -66,49 +68,74 @@ export const clientGeminiFallback = {
     provider: string;
   }> {
     const ai = getBrowserAiClient();
-    const prompt = `Generate a realistic local business directory prospect list of 10 public "${params.category}" establishments or B2B/B2C prospects located around "${params.location}", India.
-For each entry provide:
-- name: realistic Indian local establishment name appropriate for ${params.location}
-- category: "${params.category}"
-- address: realistic street/landmark address in ${params.location}
-- phone: realistic 10-digit Indian mobile number format (starting with 9, 8, or 7, no spaces)`;
+    const excludeNames = (params.excludeNames ?? []).filter(Boolean).slice(-80);
+    const excludeNameSet = new Set(
+      excludeNames.map((n) => n.toLowerCase().replace(/[^a-z0-9]/g, ''))
+    );
+    const excludePhoneSet = new Set(
+      (params.excludePhones ?? []).map((p) => p.replace(/\D/g, '').slice(-10)).filter((p) => p.length === 10)
+    );
+
+    const exclusionClause =
+      excludeNames.length > 0
+        ? `\nCRITICAL EXCLUSION LIST — DO NOT include any of these already-shown businesses:\n- ${excludeNames.join('\n- ')}\n`
+        : '';
+
+    const prompt = `Use Google Search to find 12 real, distinct, currently operating "${params.category}" businesses, shops, or institutes located in or around "${params.location}", India.${exclusionClause}
+Return ONLY a raw JSON array (no markdown fences, no extra text) of 12 objects, each with:
+- "name": exact real establishment name
+- "category": "${params.category}"
+- "address": real street, road, or landmark address in ${params.location}
+- "phone": public 10-digit Indian mobile/contact number (digits only, or "" if unlisted)`;
 
     const response = await generateClientTextWithFallback(ai, prompt, {
+      tools: [{ googleSearch: {} }],
       systemInstruction:
-        'You are a local Indian commercial directory assistant. Return strictly valid JSON array of 10 business prospect objects.',
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.ARRAY,
-        items: {
-          type: Type.OBJECT,
-          properties: {
-            name: { type: Type.STRING },
-            category: { type: Type.STRING },
-            address: { type: Type.STRING },
-            phone: { type: Type.STRING },
-          },
-        },
-      },
+        'You are a local Indian business discovery researcher. Use Google Search to locate real, currently operating local businesses and return strictly a raw JSON array of objects.',
     });
 
-    const raw = (response.text ?? '[]').trim();
-    const parsed = JSON.parse(raw) as Array<{
+    const rawText = (response.text ?? '[]').trim();
+    const stripped = rawText
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/```\s*$/i, '')
+      .trim();
+    const arrayMatch = stripped.match(/\[[\s\S]*\]/);
+    const jsonStr = arrayMatch ? arrayMatch[0] : stripped;
+    const parsed = JSON.parse(jsonStr) as Array<{
       name?: string;
       category?: string;
       address?: string;
       phone?: string;
     }>;
 
-    const leads = (Array.isArray(parsed) ? parsed : []).map((item, idx) => ({
-      id: `dir_client_${Date.now()}_${idx}`,
-      name: String(item.name ?? `${params.category} #${idx + 1}`).trim(),
-      category: String(item.category ?? params.category).trim(),
-      address: String(item.address ?? params.location).trim(),
-      phone: String(item.phone ?? '').replace(/\D/g, '').slice(-10),
-      sourceMode: 'Client Gemini Fallback',
-    }));
+    const batchSeenNames = new Set(excludeNameSet);
+    const batchSeenPhones = new Set(excludePhoneSet);
 
-    return { leads, provider: 'Client Gemini Directory' };
+    const leads = (Array.isArray(parsed) ? parsed : [])
+      .map((item, idx) => {
+        const cleanName = String(item.name ?? '').trim();
+        const cleanPhone = String(item.phone ?? '').replace(/\D/g, '').slice(-10);
+        return {
+          id: `gsearch_client_${Date.now()}_${idx}`,
+          name: cleanName,
+          category: String(item.category ?? params.category).trim(),
+          address: String(item.address ?? params.location).trim(),
+          phone: cleanPhone.length === 10 ? cleanPhone : '',
+          sourceMode: 'Google Search (Gemini 2.5)',
+        };
+      })
+      .filter((item) => {
+        if (!item.name) return false;
+        const nk = item.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+        if (!nk || batchSeenNames.has(nk)) return false;
+        if (item.phone && batchSeenPhones.has(item.phone)) return false;
+        batchSeenNames.add(nk);
+        if (item.phone) batchSeenPhones.add(item.phone);
+        return true;
+      })
+      .slice(0, 12);
+
+    return { leads, provider: 'Google Search (Gemini 2.5)' };
   },
 
   async generateCaptions(params: {

@@ -60,7 +60,7 @@ async function generateTextWithFallback(
   contents: string,
   config?: Record<string, unknown>
 ) {
-  const models = ['gemini-2.5-flash', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+  const models = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-2.5-flash'];
   let lastErr: unknown;
 
   for (const model of models) {
@@ -347,11 +347,27 @@ If the customer asks for a specific fee, timing, or policy NOT present in the Kn
     }
   });
 
-  // 5. Location-Based Lead Finder (Google Places API if key set, else Gemini local directory discovery)
+  // 5. Location-Based Lead Finder (Google Places API if key set, else Gemini 2.5 Flash + Google Search grounding)
   app.post('/api/leads/discover', async (req: Request, res: Response) => {
     try {
       const location = safeStr(req.body?.location, 150);
       const category = safeStr(req.body?.category, 150);
+      const rawExcludeNames = Array.isArray(req.body?.excludeNames) ? req.body.excludeNames : [];
+      const rawExcludePhones = Array.isArray(req.body?.excludePhones) ? req.body.excludePhones : [];
+
+      const excludeNames = rawExcludeNames
+        .filter((x: unknown): x is string => typeof x === 'string' && x.trim().length > 0)
+        .map((x: string) => x.trim())
+        .slice(-80);
+      const excludeNameSet = new Set(
+        excludeNames.map((n: string) => n.toLowerCase().replace(/[^a-z0-9]/g, ''))
+      );
+      const excludePhoneSet = new Set(
+        rawExcludePhones
+          .filter((x: unknown): x is string => typeof x === 'string')
+          .map((x: string) => x.replace(/\D/g, '').slice(-10))
+          .filter((p: string) => p.length === 10)
+      );
 
       if (!location || !category) {
         res.status(400).json({ error: 'Both location and business/audience category are required.' });
@@ -370,7 +386,7 @@ If the customer asks for a specific fee, timing, or policy NOT present in the Kn
               'X-Goog-FieldMask':
                 'places.displayName,places.formattedAddress,places.nationalPhoneNumber,places.internationalPhoneNumber,places.primaryTypeDisplayName',
             },
-            body: JSON.stringify({ textQuery, maxResultCount: 12 }),
+            body: JSON.stringify({ textQuery, maxResultCount: 15 }),
           });
 
           if (placesRes.ok) {
@@ -383,71 +399,101 @@ If the customer asks for a specific fee, timing, or policy NOT present in the Kn
                 primaryTypeDisplayName?: { text?: string };
               }>;
             };
-            const leads = (placesData.places ?? []).map((p, idx) => ({
-              id: `places_${Date.now()}_${idx}`,
-              name: p.displayName?.text ?? `${category} Listing`,
-              category: p.primaryTypeDisplayName?.text ?? category,
-              address: p.formattedAddress ?? location,
-              phone: (p.nationalPhoneNumber || p.internationalPhoneNumber || '').replace(/\D/g, '').slice(-10),
-              sourceMode: 'Google Places API',
-            }));
-            res.json({ leads, provider: 'Google Places API' });
-            return;
+            const leads = (placesData.places ?? [])
+              .map((p, idx) => ({
+                id: `places_${Date.now()}_${idx}`,
+                name: p.displayName?.text ?? `${category} Listing`,
+                category: p.primaryTypeDisplayName?.text ?? category,
+                address: p.formattedAddress ?? location,
+                phone: (p.nationalPhoneNumber || p.internationalPhoneNumber || '')
+                  .replace(/\D/g, '')
+                  .slice(-10),
+                sourceMode: 'Google Places API',
+              }))
+              .filter((l) => {
+                const nk = l.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+                if (nk && excludeNameSet.has(nk)) return false;
+                if (l.phone.length === 10 && excludePhoneSet.has(l.phone)) return false;
+                return true;
+              })
+              .slice(0, 12);
+
+            if (leads.length > 0) {
+              res.json({ leads, provider: 'Google Places API' });
+              return;
+            }
           }
         } catch {
-          // Fall through cleanly to Gemini local directory discovery
+          // Fall through cleanly to Gemini Google Search discovery
         }
       }
 
       const ai = getAiClient();
-      const prompt = `Generate a realistic local business directory prospect list of 10 public "${category}" establishments or B2B/B2C prospects located around "${location}", India.
-For each entry provide:
-- name: realistic local establishment name appropriate for ${location}
-- category: "${category}"
-- address: realistic street/landmark address in ${location}
-- phone: realistic 10-digit Indian mobile number format (starting with 9, 8, or 7, no spaces)`;
+      const exclusionClause =
+        excludeNames.length > 0
+          ? `\nCRITICAL EXCLUSION LIST — DO NOT include any of these already-shown businesses or close variants:\n- ${excludeNames.join('\n- ')}\n`
+          : '';
+
+      const prompt = `Use Google Search to find 12 real, distinct, currently operating "${category}" businesses, shops, or institutes located in or around "${location}", India.${exclusionClause}
+Return ONLY a raw JSON array (no markdown fences, no commentary) of 12 objects, each with:
+- "name": exact real establishment name
+- "category": "${category}"
+- "address": real street, road, or landmark address in ${location}
+- "phone": public 10-digit Indian mobile/contact number (digits only, starting with 9, 8, 7, or 6; if landline/unlisted provide "" )`;
 
       const response = await Promise.race([
         generateTextWithFallback(ai, prompt, {
+          tools: [{ googleSearch: {} }],
           systemInstruction:
-            'You are a local Indian commercial directory assistant. Return strictly valid JSON array of business prospect objects.',
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                name: { type: Type.STRING },
-                category: { type: Type.STRING },
-                address: { type: Type.STRING },
-                phone: { type: Type.STRING },
-              },
-            },
-          },
+            'You are a local Indian business discovery researcher. Use Google Search to locate real, currently operating local businesses and return strictly a raw JSON array of objects.',
         }),
         new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('Lead discovery timeout')), 2400)
+          setTimeout(() => reject(new Error('Google Search lead discovery timeout')), 4500)
         ),
       ]);
 
-      const raw = (response.text ?? '[]').trim();
-      const parsed = JSON.parse(raw) as Array<{
+      const rawText = (response.text ?? '[]').trim();
+      const stripped = rawText
+        .replace(/^```(?:json)?\s*/i, '')
+        .replace(/```\s*$/i, '')
+        .trim();
+      const arrayMatch = stripped.match(/\[[\s\S]*\]/);
+      const jsonStr = arrayMatch ? arrayMatch[0] : stripped;
+      const parsed = JSON.parse(jsonStr) as Array<{
         name?: string;
         category?: string;
         address?: string;
         phone?: string;
       }>;
 
-      const leads = (Array.isArray(parsed) ? parsed : []).map((item, idx) => ({
-        id: `dir_${Date.now()}_${idx}`,
-        name: safeStr(item.name, 140) || `${category} #${idx + 1}`,
-        category: safeStr(item.category, 80) || category,
-        address: safeStr(item.address, 220) || location,
-        phone: safeStr(item.phone, 20).replace(/\D/g, '').slice(-10),
-        sourceMode: 'AI Local Directory',
-      }));
+      const batchSeenNames = new Set(excludeNameSet);
+      const batchSeenPhones = new Set(excludePhoneSet);
 
-      res.json({ leads, provider: 'AI Local Directory' });
+      const leads = (Array.isArray(parsed) ? parsed : [])
+        .map((item, idx) => {
+          const cleanName = safeStr(item.name, 140);
+          const cleanPhone = safeStr(item.phone, 25).replace(/\D/g, '').slice(-10);
+          return {
+            id: `gsearch_${Date.now()}_${idx}`,
+            name: cleanName,
+            category: safeStr(item.category, 80) || category,
+            address: safeStr(item.address, 220) || location,
+            phone: cleanPhone.length === 10 ? cleanPhone : '',
+            sourceMode: 'Google Search (Gemini 2.5)',
+          };
+        })
+        .filter((item) => {
+          if (!item.name) return false;
+          const nk = item.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+          if (!nk || batchSeenNames.has(nk)) return false;
+          if (item.phone && batchSeenPhones.has(item.phone)) return false;
+          batchSeenNames.add(nk);
+          if (item.phone) batchSeenPhones.add(item.phone);
+          return true;
+        })
+        .slice(0, 12);
+
+      res.json({ leads, provider: 'Google Search (Gemini 2.5)' });
     } catch (err) {
       const status = getErrorStatus(err);
       res.status(status >= 400 && status < 600 ? status : 500).json({

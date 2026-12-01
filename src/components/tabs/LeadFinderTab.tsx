@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   Check,
   CheckSquare,
@@ -8,6 +8,7 @@ import {
   Lock,
   MapPin,
   MessageCircle,
+  Plus,
   Search,
   Send,
   Sparkles,
@@ -78,24 +79,72 @@ export function LeadFinderTab({
   const [selectedCategory, setSelectedCategory] = useState<string>('Coaching Center & Tuition');
   const [customCategory, setCustomCategory] = useState('');
   const [searching, setSearching] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [providerUsed, setProviderUsed] = useState<string | null>(null);
   const [results, setResults] = useState<DiscoveredLead[]>([]);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
+  // Session-wide memory of every shown business name & phone number so nothing repeats
+  const seenLeadsRef = useRef<{
+    displayNames: string[];
+    nameKeys: Set<string>;
+    phones: Set<string>;
+  }>({
+    displayNames: [],
+    nameKeys: new Set(),
+    phones: new Set(),
+  });
+
   const isCustomSelected = selectedCategory === CUSTOM_CATEGORY_OPTION;
   const activeCategory = isCustomSelected ? customCategory.trim() : selectedCategory;
 
-  const [outreachMsg, setOutreachMsg] = useState(
-    `Namaskar {name}! Greetings from ${business.name} (${business.address}). We would love to collaborate or share our latest seasonal offer with you. Call / WhatsApp: ${business.whatsappNumber}.`
-  );
+  function buildDefaultOutreachMessage(biz: BusinessProfile): string {
+    const phone = normalizeIndianMobile(biz.whatsappNumber || biz.contactPhone) || '8961260151';
+    const isJit = biz.name.toLowerCase().includes('jit computer');
+    if (isJit) {
+      const addrLabel =
+        !biz.address || biz.address.includes('700124')
+          ? 'Barasat, Kolkata - 700124'
+          : biz.address;
+      return `Namaskar {name}! Warm greetings from ${biz.name} (${addrLabel}). Join our practical career-focused courses in Computer Advance (ADCA, Tally Prime) & Stock Market Trading! Also, if you want to grow and promote your own business online, we provide complete Digital Marketing services. Call or WhatsApp us today: ${phone}.`;
+    }
+    const addrLabel = biz.address?.trim() || location || 'India';
+    return `Namaskar {name}! Warm greetings from ${biz.name} (${addrLabel}). Discover our trusted ${biz.category} solutions and skill-building programs tailored for your success. Also, if you want to grow and promote your own business online, we provide complete Digital Marketing services. Call or WhatsApp us today: ${phone}.`;
+  }
+
+  const [outreachMsg, setOutreachMsg] = useState(() => buildDefaultOutreachMessage(business));
+  const aiVariationIdxRef = useRef(0);
+
+  useEffect(() => {
+    setOutreachMsg(buildDefaultOutreachMessage(business));
+  }, [business.id, business.name, business.address, business.whatsappNumber, business.contactPhone, business.category]);
   const [writingAi, setWritingAi] = useState(false);
   const [sendingBulk, setSendingBulk] = useState(false);
   const [bulkProgress, setBulkProgress] = useState(0);
   const [privateQueue, setPrivateQueue] = useState<PrivateQueueItem[]>([]);
   const [copiedNumbers, setCopiedNumbers] = useState(false);
 
-  async function handleSearch(e: FormEvent) {
-    e.preventDefault();
+  function normalizeNameKey(name: string): string {
+    return name.toLowerCase().replace(/[^a-z0-9]/g, '');
+  }
+
+  function recordAndFilterUniqueLeads(incoming: DiscoveredLead[]): DiscoveredLead[] {
+    const unique: DiscoveredLead[] = [];
+    for (const lead of incoming) {
+      const nk = normalizeNameKey(lead.name);
+      const pk = normalizeIndianMobile(lead.phone);
+      if (!nk || seenLeadsRef.current.nameKeys.has(nk)) continue;
+      if (pk.length === 10 && seenLeadsRef.current.phones.has(pk)) continue;
+
+      seenLeadsRef.current.nameKeys.add(nk);
+      seenLeadsRef.current.displayNames.push(lead.name);
+      if (pk.length === 10) seenLeadsRef.current.phones.add(pk);
+      unique.push({ ...lead, phone: pk.length === 10 ? pk : lead.phone });
+    }
+    return unique;
+  }
+
+  async function fetchLeadsBatch(mode: 'replace' | 'append') {
     if (!location.trim()) {
       onNotify('error', 'Location required', 'Please enter a target location or city.');
       return;
@@ -108,34 +157,95 @@ export function LeadFinderTab({
       );
       return;
     }
-    setSearching(true);
+
+    if (mode === 'replace') setSearching(true);
+    else setLoadingMore(true);
+
     try {
+      const excludeNames = seenLeadsRef.current.displayNames;
+      const excludePhones = Array.from(seenLeadsRef.current.phones);
+
       const data = await apiService.discoverLeads({
         location: location.trim(),
         category: activeCategory,
+        excludeNames,
+        excludePhones,
       });
-      const safeLeads = Array.isArray(data?.leads) ? data.leads : [];
-      setResults(safeLeads);
-      setProviderUsed(data?.provider || 'Local Directory');
-      setSelectedIds(new Set(safeLeads.map((l) => l.id)));
-      onNotify(
-        'success',
-        `Found ${safeLeads.length} leads in ${location}`,
-        `Source: ${data?.provider || 'Local Directory'}`
-      );
+
+      let newLeads = recordAndFilterUniqueLeads(Array.isArray(data?.leads) ? data.leads : []);
+      let usedProvider = data?.provider || 'Google Search (Gemini 2.5)';
+
+      if (newLeads.length === 0) {
+        const dynamicFallback = generateSmartLocalLeads(
+          location.trim(),
+          activeCategory,
+          12,
+          seenLeadsRef.current.displayNames,
+          seenLeadsRef.current.phones
+        );
+        newLeads = recordAndFilterUniqueLeads(dynamicFallback);
+        usedProvider = 'Smart Local Directory (Dynamic)';
+      }
+
+      setProviderUsed(usedProvider);
+
+      if (mode === 'replace') {
+        setResults(newLeads);
+        setSelectedIds(new Set(newLeads.map((l) => l.id)));
+        onNotify(
+          'success',
+          `Found ${newLeads.length} fresh leads in ${location}`,
+          `Source: ${usedProvider}`
+        );
+      } else {
+        setResults((prev) => [...prev, ...newLeads]);
+        setSelectedIds((prev) => {
+          const next = new Set(prev);
+          for (const l of newLeads) next.add(l.id);
+          return next;
+        });
+        onNotify(
+          'success',
+          `Loaded ${newLeads.length} more unique leads`,
+          `Source: ${usedProvider}`
+        );
+      }
     } catch {
-      const instantLeads = generateSmartLocalLeads(location.trim(), activeCategory, 12);
-      setResults(instantLeads);
-      setProviderUsed('Smart Local Directory (Instant)');
-      setSelectedIds(new Set(instantLeads.map((l) => l.id)));
+      const dynamicFallback = generateSmartLocalLeads(
+        location.trim(),
+        activeCategory,
+        12,
+        seenLeadsRef.current.displayNames,
+        seenLeadsRef.current.phones
+      );
+      const newLeads = recordAndFilterUniqueLeads(dynamicFallback);
+      setProviderUsed('Smart Local Directory (Dynamic)');
+
+      if (mode === 'replace') {
+        setResults(newLeads);
+        setSelectedIds(new Set(newLeads.map((l) => l.id)));
+      } else {
+        setResults((prev) => [...prev, ...newLeads]);
+        setSelectedIds((prev) => {
+          const next = new Set(prev);
+          for (const l of newLeads) next.add(l.id);
+          return next;
+        });
+      }
       onNotify(
         'info',
-        `Loaded ${instantLeads.length} local leads in ${location}`,
-        'Generated via Smart Local Directory.'
+        `Loaded ${newLeads.length} unique local leads in ${location}`,
+        'Generated via dynamic non-repeating local directory.'
       );
     } finally {
       setSearching(false);
+      setLoadingMore(false);
     }
+  }
+
+  async function handleSearch(e: FormEvent) {
+    e.preventDefault();
+    await fetchLeadsBatch('replace');
   }
 
   function toggleSelectAll() {
@@ -171,7 +281,14 @@ export function LeadFinderTab({
       interest: `${c.category} in ${location}`,
       reminderRule: '24 Hours',
       reminderAt: new Date(Date.now() + 24 * 3600 * 1000).toISOString(),
-      reminderMessage: outreachMsg.replace(/\{name\}/g, c.name),
+      reminderMessage: personalizeMessage(outreachMsg, {
+        id: c.id,
+        name: c.name,
+        category: c.category,
+        address: c.address,
+        phone: c.phone,
+        sourceMode: c.sourceMode,
+      }),
       reminderStatus: 'Pending',
       createdAt: now,
     }));
@@ -182,21 +299,50 @@ export function LeadFinderTab({
 
   async function handleGenerateOutreachAi() {
     setWritingAi(true);
+    const phone =
+      normalizeIndianMobile(business.whatsappNumber || business.contactPhone) || '8961260151';
+    const isJit = business.name.toLowerCase().includes('jit computer');
+    const addrLabel = isJit && (!business.address || business.address.includes('700124'))
+      ? 'Barasat, Kolkata - 700124'
+      : business.address || location;
+
     try {
+      const purposePrompt = isJit
+        ? `Outreach to ${activeCategory || 'local'} prospects in ${location} greeting {name} and inviting them for BOTH: (1) practical career-focused courses in Computer Advance (ADCA, Tally Prime) & Stock Market Trading at ${business.name}, AND (2) complete Digital Marketing services to grow and promote their own business online. Include {name} greeting and Call/WhatsApp ${phone}.`
+        : `Outreach to ${activeCategory || 'local'} prospects in ${location} greeting {name} from {business} (${business.name}, ${addrLabel}) inviting them for ${business.category} services/courses as well as Digital Marketing & online business growth support. Include {name} greeting and Call/WhatsApp ${phone}.`;
+
       const msg = await apiService.generateNoticeText({
-        purpose: `B2B/local promotional introduction to ${activeCategory || 'local'} businesses in ${location}`,
+        purpose: purposePrompt,
         language: 'Bilingual',
         channel: 'WhatsApp',
         businessName: business.name,
-        phone: business.whatsappNumber,
-        address: business.address,
+        phone,
+        address: addrLabel,
       });
-      setOutreachMsg(msg);
-    } catch (err) {
+      if (msg.trim()) {
+        setOutreachMsg(msg.trim());
+        return;
+      }
+      throw new Error('Empty AI response');
+    } catch {
+      const idx = aiVariationIdxRef.current % 3;
+      aiVariationIdxRef.current += 1;
+      const jitVariations = [
+        `Namaskar {name}! Warm greetings from ${business.name} (${addrLabel}). Upgrade your skills with 100% practical courses in Computer Advance (ADCA, Tally Prime) & Stock Market Trading! Looking to expand your own business online? We also deliver complete Digital Marketing & Lead Automation services. Call or WhatsApp: ${phone}.`,
+        `Hello {name}! Build a high-growth career or scale your business with ${business.name} (${addrLabel}). Admissions open for Computer Advance (ADCA, Tally Prime) & Stock Market Trading batches—plus complete Digital Marketing services to boost local customers for your business! Reach us on WhatsApp: ${phone}.`,
+        `Namaskar {name}! ${business.name} (${addrLabel}) invites you & your team to join our career-oriented Computer Advance (ADCA, Tally Prime) & Stock Market Trading programs. Want more leads and visibility for your business online? Ask about our complete Digital Marketing packages. Call / WhatsApp: ${phone}.`,
+      ];
+      const genericVariations = [
+        `Namaskar {name}! Warm greetings from {business} (${addrLabel}). Partner with us for trusted ${business.category} services & practical growth programs—plus complete Digital Marketing solutions to promote your business online. Call or WhatsApp today: ${phone}.`,
+        `Hello {name}! Looking to scale up with ${business.name} (${addrLabel})? Explore our specialized ${business.category} offerings along with end-to-end Digital Marketing services to attract more local customers. Message us on WhatsApp: ${phone}.`,
+        `Namaskar {name}! ${business.name} (${addrLabel}) is here to help you grow—whether you need our core ${business.category} solutions or complete Digital Marketing support to promote your business online. Call / WhatsApp: ${phone}.`,
+      ];
+      const chosenPool = isJit ? jitVariations : genericVariations;
+      setOutreachMsg(chosenPool[idx]);
       onNotify(
-        'error',
-        'AI writer error',
-        err instanceof Error ? err.message : 'Unable to write outreach copy.'
+        'info',
+        'Generated smart outreach variation',
+        'Includes personalized {name} greeting and full offer.'
       );
     } finally {
       setWritingAi(false);
@@ -441,7 +587,20 @@ export function LeadFinderTab({
                 <strong className="text-slate-900">{results.length} Prospects</strong> ·{' '}
                 <span>{providerUsed}</span>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void fetchLeadsBatch('append')}
+                  disabled={searching || loadingMore}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-800 hover:bg-blue-100 disabled:opacity-60"
+                >
+                  {loadingMore ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Plus className="h-3.5 w-3.5" />
+                  )}
+                  Load More New Leads (+12)
+                </button>
                 <button
                   type="button"
                   onClick={toggleSelectAll}

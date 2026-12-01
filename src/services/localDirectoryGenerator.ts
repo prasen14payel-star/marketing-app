@@ -11,16 +11,24 @@ const KNOWN_LANDMARKS: Record<string, string[]> = {
   barasat: [
     'Colony More, Jessore Road',
     'Champadali More',
-    'Dakbungalow More',
-    'Barasat Station Road',
+    'Helabattala Crossing',
     'Kazipara Main Road',
-    'Nabapally Circular Road',
-    'Hridaypur Crossing',
+    'Duckbunglow More',
     'Taki Road Near Sethpukur',
+    'Nabapally Circular Road',
+    'Barasat Station Road',
+    'Hridaypur Crossing',
     'KNC Road, Barasat',
     'Moyna More, Barasat',
-    'Chapadali Bus Stand Lane',
     'Banamalipur Main Road',
+    'Noapara Subhash Nagar',
+    'Bamangachi Market Road',
+    'Bhatrapally Lane',
+    'Surya Sen Nagar, Barasat',
+    'Madhusudan Pally',
+    'Panchayet Road, Barasat',
+    'Chapa Danga More',
+    'Kalyani More Crossing',
   ],
   madhyamgram: [
     'Madhyamgram Chowmatha',
@@ -35,6 +43,10 @@ const KNOWN_LANDMARKS: Record<string, string[]> = {
     'Badu Road, Madhyamgram',
     'Ganganagar Main Market',
     'Vivekananda Nagar',
+    'Sreenagar Main Road',
+    'Digberia Crossing',
+    'Chandigarh Main Road',
+    'Hridaypur Link Road',
   ],
   kolkata: [
     'Salt Lake Sector V',
@@ -49,6 +61,58 @@ const KNOWN_LANDMARKS: Record<string, string[]> = {
     'Baguiati VIP Road',
     'Tollygunge Circular Road',
     'Ultadanga Main Road',
+    'Kankurgachi More',
+    'Sovabazar Crossing',
+    'Rashbehari Avenue',
+    'Ruby Crossing, EM Bypass',
+    'Lake Town Clock Tower',
+    'Nagerbazar Junction',
+  ],
+  barrackpore: [
+    'Chiriamore Crossing',
+    'Barrackpore Station Road',
+    'SN Banerjee Road',
+    'Talpukur Market',
+    'Titagarh Main Road',
+    'Palta Gate Road',
+    'Nona Chandanpukur',
+    'Wireless Gate, Barrackpore',
+    'Manirampur Ghat Road',
+    'Jaffarpur Main Road',
+  ],
+  howrah: [
+    'Howrah Maidan',
+    'Shibpur Tram Depot',
+    'Salkia School Road',
+    'Liluah Station Road',
+    'Bally Khal Crossing',
+    'Santragachi Station Road',
+    'Kadamtala Market',
+    'Mandirtala Crossing',
+    'Dobson Road, Howrah',
+    'Belur Math Road',
+  ],
+  siliguri: [
+    'Sevoke Road',
+    'Hill Cart Road',
+    'Bidhan Market',
+    'Hakim Para',
+    'Pradhan Nagar',
+    'Deshbandhu Para',
+    'Matigara Crossing',
+    'Ashram Para',
+    'College Para, Siliguri',
+    'Salugara Market',
+  ],
+  durgapur: [
+    'City Centre, Durgapur',
+    'Benachity Market',
+    'Bidhannagar Sector II',
+    'Muchipara Crossing',
+    'A-Zone Steel Township',
+    'Durgapur Station Road',
+    'Nachan Road',
+    'B-Zone Main Road',
   ],
 };
 
@@ -65,9 +129,15 @@ const GENERIC_STREETS = [
   'City Center Plaza',
   'Rabindra Nagar',
   'Park Lane',
+  'Bazar Para Main Road',
+  'Thana More',
+  'Subhash Pally',
+  'Kalyani Nagar',
+  'Cinema Hall Road',
+  'School Para Crossing',
 ];
 
-const BRAND_PREFIXES = [
+const BRAND_PREFIX_POOL_A = [
   'Surya',
   'Ananda',
   'Bharati',
@@ -80,6 +150,58 @@ const BRAND_PREFIXES = [
   'Prime',
   'National',
   'Ideal',
+  'Maa Tara',
+  'Netaji',
+  'Rabindra',
+  'Vidyasagar',
+  'Deshbandhu',
+  'Vivekananda',
+  'Aurobindo',
+  'Ramakrishna',
+  'Bangiya',
+  'Eastern',
+  'Lakshmi',
+  'Saraswati',
+];
+
+const BRAND_PREFIX_POOL_B = [
+  'Pragati',
+  'Udayan',
+  'Gitanjali',
+  'Sankalpa',
+  'Nirmaan',
+  'Bikash',
+  'Ankur',
+  'Sanchay',
+  'Pinnacle',
+  'Zenith',
+  'Lumina',
+  'Vertex',
+  'Crown',
+  'Heritage',
+  'Royal',
+  'Pioneer',
+  'Elite',
+  'Vanguard',
+  'Starlight',
+  'United',
+  'Nirmala',
+  'Kalyani',
+  'Satyajit',
+  'Nabadwip',
+];
+
+const QUALIFIER_WORDS = [
+  '',
+  'Plus',
+  'Pro',
+  'Central',
+  'Express',
+  'Classic',
+  'New',
+  'Global',
+  'City',
+  'Select',
 ];
 
 function getCategorySuffixes(category: string): string[] {
@@ -98,9 +220,16 @@ function getCategorySuffixes(category: string): string[] {
       'CompuTech Lab',
       'Future IT Academy',
       'Advanced Computer Hub',
+      'Web & Coding Center',
+      'InfoSystem Academy',
     ];
   }
-  if (c.includes('coaching') || c.includes('tuition') || c.includes('school') || c.includes('college')) {
+  if (
+    c.includes('coaching') ||
+    c.includes('tuition') ||
+    c.includes('school') ||
+    c.includes('college')
+  ) {
     return [
       'Coaching Academy',
       'Study Circle',
@@ -114,9 +243,17 @@ function getCategorySuffixes(category: string): string[] {
       'Bright Future Tutorials',
       'Public Academy',
       'Guidance Forum',
+      'Competitive Classes',
+      'Foundation Institute',
     ];
   }
-  if (c.includes('clinic') || c.includes('hospital') || c.includes('diagnostic') || c.includes('pharmacy') || c.includes('medical')) {
+  if (
+    c.includes('clinic') ||
+    c.includes('hospital') ||
+    c.includes('diagnostic') ||
+    c.includes('pharmacy') ||
+    c.includes('medical')
+  ) {
     return [
       'Polyclinic & Care',
       'Health & Diagnostics',
@@ -130,6 +267,8 @@ function getCategorySuffixes(category: string): string[] {
       'MedPlus Care',
       'City Nursing Home',
       'Relief Medical Store',
+      'Medicare Lab',
+      'Pulse Health Hub',
     ];
   }
   if (c.includes('restaurant') || c.includes('cafe') || c.includes('sweet')) {
@@ -146,6 +285,8 @@ function getCategorySuffixes(category: string): string[] {
       'Aroma Cafe',
       'Bhojon Ghar',
       'Food Court',
+      'Bangla Rasoi',
+      'Treat Corner',
     ];
   }
   if (c.includes('beauty') || c.includes('salon') || c.includes('gym') || c.includes('fitness')) {
@@ -162,6 +303,8 @@ function getCategorySuffixes(category: string): string[] {
       'Elegance Salon',
       'Active Fitness Zone',
       'Signature Looks',
+      'Glamour Point',
+      'IronCore Studio',
     ];
   }
   if (c.includes('real estate') || c.includes('property')) {
@@ -178,10 +321,124 @@ function getCategorySuffixes(category: string): string[] {
       'Metro Estates',
       'DreamHome Realty',
       'Asset Advisory',
+      'SquareFeet Brokers',
+      'Skyline Homes',
+    ];
+  }
+  if (c.includes('jewel')) {
+    return [
+      'Jewellers & Gems',
+      'Gold Palace',
+      'Ornaments House',
+      'Diamond Studio',
+      'Suvarna Jewels',
+      'Alankar Emporium',
+      'Hallmark Gold Mart',
+      'Shringar Jewellers',
+      'Pearl & Gold Hub',
+      'Ratna Mahal',
+      'Artisan Jewellery',
+      'Crown Jewels',
+    ];
+  }
+  if (c.includes('mobile') || c.includes('electron')) {
+    return [
+      'Mobile & Gadgets',
+      'Telecom Plaza',
+      'Electronics Mart',
+      'SmartPhone Hub',
+      'Digital Care & Sales',
+      'Appliance World',
+      'Gadget Zone',
+      'TechPoint Stores',
+      'Fone & Care Center',
+      'ElectroVision',
+      'Mobility Hub',
+      'HomeTech Emporium',
+    ];
+  }
+  if (c.includes('cloth') || c.includes('garment')) {
+    return [
+      'Vastralaya',
+      'Garments Emporium',
+      'Fashion Gallery',
+      'Saree & Ethnic House',
+      'Apparel Studio',
+      'Trendz Wear',
+      'Collection Point',
+      'Textile Bazar',
+      'Boutique & Tailors',
+      'Mens & Kids Wear',
+      'Attire Plaza',
+      'Vasundhara Silks',
+    ];
+  }
+  if (c.includes('auto') || c.includes('bike')) {
+    return [
+      'Motors & Showroom',
+      'Two-Wheeler Hub',
+      'Auto Care & Sales',
+      'Wheelz Zone',
+      'RidePoint Motors',
+      'Bike World',
+      'Auto Agencies',
+      'Speedway Motors',
+      'DriveLine Showroom',
+      'Service & Spares',
+      'MotoTech Hub',
+      'Mobility Dealers',
+    ];
+  }
+  if (c.includes('tour') || c.includes('travel')) {
+    return [
+      'Tours & Travels',
+      'Holiday Planners',
+      'Yatra Services',
+      'Voyage Desk',
+      'Cab & Tour Agency',
+      'Trip Makers',
+      'Safari & Holidays',
+      'Destination Travels',
+      'Express Ticketing',
+      'Getaway Planners',
+      'Bengal Journeys',
+      'Horizon Tours',
+    ];
+  }
+  if (c.includes('hardware') || c.includes('building')) {
+    return [
+      'Hardware & Sanitary',
+      'Builders Mart',
+      'Paints & Pipes Hub',
+      'Timber & Steel',
+      'Construction Supplies',
+      'Tiles & Bath Studio',
+      'Infra Materials',
+      'Cement & Iron Works',
+      'Mill & Hardware',
+      'BuildCare Traders',
+      'Tools & Fittings',
+      'Ply & Glass House',
+    ];
+  }
+  if (c.includes('event') || c.includes('photo')) {
+    return [
+      'Events & Studio',
+      'Wedding Photography',
+      'Candid Lens Studio',
+      'Celebration Planners',
+      'Pixel Craft Studio',
+      'Moments & Decor',
+      'ShutterBug Media',
+      'Stage & Lighting',
+      'Cinematography Hub',
+      'Royal Decorators',
+      'FrameWorks Studio',
+      'Gala Event Makers',
     ];
   }
 
-  // Dynamic clean suffixes for retail, jewellery, electronics, hardware, or any custom category
+  // Dynamic clean suffixes for retail, supermarket, or any custom category
   const cleanCat = category.replace(/\(.*?\)/g, '').split('&')[0].trim() || 'Business';
   return [
     `${cleanCat} House`,
@@ -196,60 +453,166 @@ function getCategorySuffixes(category: string): string[] {
     `${cleanCat} Associates`,
     `${cleanCat} Point`,
     `${cleanCat} Gallery`,
+    `${cleanCat} Corner`,
+    `${cleanCat} Traders`,
   ];
 }
 
-function hashSeed(str: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < str.length; i++) {
-    h ^= str.charCodeAt(i);
-    h = Math.imul(h, 16777619);
+let invocationCounter = 0;
+
+function shuffleWithEntropy<T>(items: T[], rng: () => number): T[] {
+  const copy = [...items];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    const tmp = copy[i];
+    copy[i] = copy[j];
+    copy[j] = tmp;
   }
-  return Math.abs(h);
+  return copy;
+}
+
+function createDynamicRng(): () => number {
+  invocationCounter += 1;
+  let state =
+    (Date.now() ^
+      Math.floor(Math.random() * 0x7fffffff) ^
+      (invocationCounter * 2654435761)) >>>
+    0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function normalizeNameKey(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function normalizePhoneKey(phone: string): string {
+  return phone.replace(/\D/g, '').slice(-10);
 }
 
 export function generateSmartLocalLeads(
   location: string,
   category: string,
-  count = 12
+  count = 12,
+  excludeNames?: Iterable<string>,
+  excludePhones?: Iterable<string>
 ): SmartLocalLead[] {
   const cleanLocation = location.trim() || 'Barasat, Kolkata';
   const cleanCategory = category.trim() || 'Local Business';
   const primaryArea = cleanLocation.split(',')[0].trim();
   const areaKey = primaryArea.toLowerCase();
 
+  const seenNameKeys = new Set<string>();
+  if (excludeNames) {
+    for (const n of excludeNames) {
+      const key = normalizeNameKey(n);
+      if (key) seenNameKeys.add(key);
+    }
+  }
+
+  const seenPhoneKeys = new Set<string>();
+  if (excludePhones) {
+    for (const p of excludePhones) {
+      const key = normalizePhoneKey(p);
+      if (key.length === 10) seenPhoneKeys.add(key);
+    }
+  }
+
+  const rng = createDynamicRng();
+
   const knownKey = Object.keys(KNOWN_LANDMARKS).find((k) => areaKey.includes(k));
-  const streetPool = knownKey
+  const rawStreetPool = knownKey
     ? KNOWN_LANDMARKS[knownKey]
     : GENERIC_STREETS.map((s) => `${s}, ${cleanLocation}`);
 
-  const suffixes = getCategorySuffixes(cleanCategory);
-  const seedBase = hashSeed(`${cleanLocation}_${cleanCategory}`);
-  const mobilePrefixes = ['98', '89', '70', '90', '82', '94', '79', '86', '97', '91', '83', '74'];
+  const streetPool = shuffleWithEntropy(rawStreetPool, rng);
+  const allPrefixes = shuffleWithEntropy([...BRAND_PREFIX_POOL_A, ...BRAND_PREFIX_POOL_B], rng);
+  const suffixes = shuffleWithEntropy(getCategorySuffixes(cleanCategory), rng);
+  const qualifiers = shuffleWithEntropy(QUALIFIER_WORDS, rng);
+
+  const mobilePrefixes = [
+    '98',
+    '89',
+    '70',
+    '90',
+    '82',
+    '94',
+    '79',
+    '86',
+    '97',
+    '91',
+    '83',
+    '74',
+    '96',
+    '85',
+    '76',
+    '62',
+  ];
 
   const results: SmartLocalLead[] = [];
-  for (let i = 0; i < count; i++) {
-    const prefix = BRAND_PREFIXES[(seedBase + i * 3) % BRAND_PREFIXES.length];
-    const suffix = suffixes[i % suffixes.length];
-    const areaTag = i % 3 === 0 ? ` (${primaryArea})` : '';
-    const street = streetPool[i % streetPool.length];
-    const address = knownKey && !street.toLowerCase().includes(areaKey)
-      ? `${street}, ${cleanLocation}`
-      : street;
+  const maxAttempts = count * 60;
+  let attempts = 0;
 
-    const mobPrefix = mobilePrefixes[(seedBase + i) % mobilePrefixes.length];
-    const eightDigits = String((seedBase * (i + 7) + 13579246 + i * 97531) % 100000000).padStart(
-      8,
-      '4'
-    );
-    const phone = `${mobPrefix}${eightDigits}`.slice(0, 10);
+  while (results.length < count && attempts < maxAttempts) {
+    attempts++;
+
+    const prefix = allPrefixes[Math.floor(rng() * allPrefixes.length)];
+    const suffix = suffixes[Math.floor(rng() * suffixes.length)];
+    const qualifier = rng() > 0.68 ? qualifiers[Math.floor(rng() * qualifiers.length)] : '';
+    const street = streetPool[Math.floor(rng() * streetPool.length)];
+    const streetShort = street.split(',')[0].trim();
+
+    // Mix naming patterns so every batch feels varied and authentic
+    const patternPick = rng();
+    let candidateName = '';
+    if (patternPick < 0.55) {
+      candidateName = qualifier ? `${prefix} ${qualifier} ${suffix}` : `${prefix} ${suffix}`;
+    } else if (patternPick < 0.8) {
+      candidateName = `${prefix} ${suffix} (${streetShort})`;
+    } else {
+      candidateName = `${streetShort} ${prefix} ${suffix}`;
+    }
+
+    const nameKey = normalizeNameKey(candidateName);
+    if (!nameKey || seenNameKeys.has(nameKey)) {
+      continue;
+    }
+
+    // Generate unique realistic 10-digit Indian mobile number
+    let candidatePhone = '';
+    for (let pTry = 0; pTry < 15; pTry++) {
+      const mp = mobilePrefixes[Math.floor(rng() * mobilePrefixes.length)];
+      const d1 = Math.floor(rng() * 9) + 1;
+      const dRest = String(Math.floor(rng() * 10000000)).padStart(7, '0');
+      const rawPhone = `${mp}${d1}${dRest}`;
+      if (!seenPhoneKeys.has(rawPhone)) {
+        candidatePhone = rawPhone;
+        break;
+      }
+    }
+
+    if (!candidatePhone) {
+      continue;
+    }
+
+    seenNameKeys.add(nameKey);
+    seenPhoneKeys.add(candidatePhone);
+
+    const address =
+      knownKey && !street.toLowerCase().includes(areaKey)
+        ? `${street}, ${cleanLocation}`
+        : street;
 
     results.push({
-      id: `smart_${Date.now()}_${i}`,
-      name: `${prefix} ${suffix}${areaTag}`,
+      id: `smart_${Date.now()}_${invocationCounter}_${results.length}_${Math.floor(rng() * 9999)}`,
+      name: candidateName,
       category: cleanCategory,
       address,
-      phone,
+      phone: candidatePhone,
       sourceMode: 'Smart Local Directory',
     });
   }
