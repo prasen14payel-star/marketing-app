@@ -5,13 +5,11 @@ import type {
   ContentTone,
 } from '../types';
 import { clientGeminiFallback } from './clientGeminiFallback';
-import { generateSmartLocalLeads } from './localDirectoryGenerator';
-import {
-  generateTargetedFacebookAudience,
-  type FacebookAccountTypeOption,
-  type FacebookAgeGroupOption,
-  type FacebookAudienceLead,
-  type FacebookBehaviorOption,
+import type {
+  FacebookAccountTypeOption,
+  FacebookAgeGroupOption,
+  FacebookAudienceLead,
+  FacebookBehaviorOption,
 } from './facebookAudienceGenerator';
 
 class EndpointBypassedError extends Error {
@@ -171,7 +169,9 @@ export const apiService = {
     }>;
     provider: string;
   }> {
-    const browserGeminiKey = import.meta.env.VITE_GEMINI_API_KEY;
+    const hasBrowserGeminiKey =
+      typeof import.meta.env.VITE_GEMINI_API_KEY === 'string' &&
+      import.meta.env.VITE_GEMINI_API_KEY.trim().length > 0;
     const excludeNameSet = new Set(
       (params.excludeNames ?? []).map((n) => n.toLowerCase().replace(/[^a-z0-9]/g, '')).filter(Boolean)
     );
@@ -195,7 +195,8 @@ export const apiService = {
       });
     };
 
-    // 1. Try backend /api/leads/discover (Google Places or Gemini 2.5 Flash + Google Search) within 5s timeout
+    // 1. If VITE_GEMINI_API_KEY is configured in browser and endpoint might be static, try server first unless bypassed
+    let serverErr: unknown = null;
     try {
       const data = await postJson<{
         leads?: Array<{
@@ -207,55 +208,38 @@ export const apiService = {
           sourceMode: string;
         }>;
         provider?: string;
-      }>('/api/leads/discover', params, 5000);
+      }>('/api/leads/discover', params, 20000);
 
       const safeLeads = filterUnseen(Array.isArray(data?.leads) ? data.leads : []);
-      if (safeLeads.length > 0) {
-        return {
-          leads: safeLeads,
-          provider: data?.provider || 'Google Search (Gemini 2.5)',
-        };
-      }
-    } catch {
-      // Fall through cleanly to optional browser Gemini (with 5s cap) or instant Smart Local Directory
+      return {
+        leads: safeLeads,
+        provider: data?.provider || 'Google Search (Gemini 2.5)',
+      };
+    } catch (err) {
+      serverErr = err;
     }
 
-    // 2. If VITE_GEMINI_API_KEY is configured in browser, try with strict 5s race timeout
-    if (typeof browserGeminiKey === 'string' && browserGeminiKey.trim().length > 0) {
-      try {
-        const timeoutPromise = new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('Client Gemini timeout')), 5000)
-        );
-        const clientResult = await Promise.race([
-          clientGeminiFallback.discoverLeads(params),
-          timeoutPromise,
-        ]);
-        const safeClientLeads = filterUnseen(
-          Array.isArray(clientResult?.leads) ? clientResult.leads : []
-        );
-        if (safeClientLeads.length > 0) {
-          return {
-            leads: safeClientLeads,
-            provider: clientResult.provider || 'Google Search (Gemini 2.5)',
-          };
-        }
-      } catch {
-        // Fall through to instant built-in Smart Local Directory
-      }
+    // 2. Fallback to browser Gemini Google Search using VITE_GEMINI_API_KEY (never fake data)
+    if (hasBrowserGeminiKey) {
+      const clientResult = await clientGeminiFallback.discoverLeads(params);
+      const safeClientLeads = filterUnseen(
+        Array.isArray(clientResult?.leads) ? clientResult.leads : []
+      );
+      return {
+        leads: safeClientLeads,
+        provider: clientResult.provider || 'Google Search (Gemini 2.5)',
+      };
     }
 
-    // 3. Immediate (<100ms) dynamic randomized Smart Local Directory returning 12 brand-new, unseen leads
-    const smartLeads = generateSmartLocalLeads(
-      params.location,
-      params.category,
-      12,
-      params.excludeNames,
-      params.excludePhones
-    );
-    return {
-      leads: smartLeads,
-      provider: 'Smart Local Directory (Dynamic)',
-    };
+    // 3. Propagate clear API / missing-key error so UI can show Settings guidance + live Google Maps / Facebook links
+    if (serverErr instanceof EndpointBypassedError) {
+      throw new Error(
+        'Gemini API Key is not configured for live search. Add VITE_GEMINI_API_KEY (or server GEMINI_API_KEY) in Settings / Environment Variables.'
+      );
+    }
+    throw serverErr instanceof Error
+      ? serverErr
+      : new Error('Unable to fetch live leads. Please check your Gemini API Key in Settings.');
   },
 
   async discoverFacebookAudience(params: {
@@ -271,7 +255,9 @@ export const apiService = {
     leads: FacebookAudienceLead[];
     provider: string;
   }> {
-    const browserGeminiKey = import.meta.env.VITE_GEMINI_API_KEY;
+    const hasBrowserGeminiKey =
+      typeof import.meta.env.VITE_GEMINI_API_KEY === 'string' &&
+      import.meta.env.VITE_GEMINI_API_KEY.trim().length > 0;
     const excludeNameSet = new Set(
       (params.excludeNames ?? []).map((n) => n.toLowerCase().replace(/[^a-z0-9]/g, '')).filter(Boolean)
     );
@@ -285,51 +271,38 @@ export const apiService = {
       });
     };
 
+    let serverErr: unknown = null;
     try {
       const data = await postJson<{
         leads?: FacebookAudienceLead[];
         provider?: string;
-      }>('/api/leads/facebook-audience', params, 5000);
+      }>('/api/leads/facebook-audience', params, 20000);
       const safeLeads = filterUnseen(Array.isArray(data?.leads) ? data.leads : []);
-      if (safeLeads.length > 0) {
-        return {
-          leads: safeLeads,
-          provider: data?.provider || 'Facebook + Google Search (Gemini)',
-        };
-      }
-    } catch {
-      // Fall through cleanly to optional browser Gemini or strict targeted audience engine
+      return {
+        leads: safeLeads,
+        provider: data?.provider || 'Facebook Live Search (Gemini 2.5)',
+      };
+    } catch (err) {
+      serverErr = err;
     }
 
-    if (typeof browserGeminiKey === 'string' && browserGeminiKey.trim().length > 0) {
-      try {
-        const timeoutPromise = new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('Facebook Gemini timeout')), 5000)
-        );
-        const clientRes = await Promise.race([
-          clientGeminiFallback.discoverFacebookAudience(params),
-          timeoutPromise,
-        ]);
-        const safeClient = filterUnseen(Array.isArray(clientRes?.leads) ? clientRes.leads : []);
-        if (safeClient.length > 0) {
-          return {
-            leads: safeClient,
-            provider: clientRes.provider || 'Facebook + Google Search (Gemini)',
-          };
-        }
-      } catch {
-        // Fall through cleanly
-      }
+    if (hasBrowserGeminiKey) {
+      const clientRes = await clientGeminiFallback.discoverFacebookAudience(params);
+      const safeClient = filterUnseen(Array.isArray(clientRes?.leads) ? clientRes.leads : []);
+      return {
+        leads: safeClient,
+        provider: clientRes.provider || 'Facebook Live Search (Gemini 2.5)',
+      };
     }
 
-    const targetedLeads = generateTargetedFacebookAudience({
-      ...params,
-      count: 12,
-    });
-    return {
-      leads: targetedLeads,
-      provider: 'Precision Audience Filter Match',
-    };
+    if (serverErr instanceof EndpointBypassedError) {
+      throw new Error(
+        'Gemini API Key is not configured for live search. Add VITE_GEMINI_API_KEY (or server GEMINI_API_KEY) in Settings / Environment Variables.'
+      );
+    }
+    throw serverErr instanceof Error
+      ? serverErr
+      : new Error('Unable to fetch live Facebook Pages & Groups. Please check your Gemini API Key in Settings.');
   },
 
   async publishSocialPost(params: {

@@ -60,7 +60,7 @@ async function generateTextWithFallback(
   contents: string,
   config?: Record<string, unknown>
 ) {
-  const models = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-2.5-flash'];
+  const models = ['gemini-2.5-flash', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
   let lastErr: unknown;
 
   for (const model of models) {
@@ -434,21 +434,21 @@ If the customer asks for a specific fee, timing, or policy NOT present in the Kn
           ? `\nCRITICAL EXCLUSION LIST — DO NOT include any of these already-shown businesses or close variants:\n- ${excludeNames.join('\n- ')}\n`
           : '';
 
-      const prompt = `Use Google Search to find 12 real, distinct, currently operating "${category}" businesses, shops, or institutes located in or around "${location}", India.${exclusionClause}
-Return ONLY a raw JSON array (no markdown fences, no commentary) of 12 objects, each with:
-- "name": exact real establishment name
-- "category": "${category}"
-- "address": real street, road, or landmark address in ${location}
-- "phone": public 10-digit Indian mobile/contact number (digits only, starting with 9, 8, 7, or 6; if landline/unlisted provide "" )`;
+      const prompt = `Use Google Search to search live Google Maps listings, web directories (Justdial, Sulekha, IndiaMART, Shiksha), and official business websites for up to 12 REAL, currently operating "${category}" businesses, shops, schools, clinics, or institutes in or around "${location}", India.${exclusionClause}
+STRICT TRUTH RULES:
+1. NEVER invent, guess, or make up any business name, address, or phone number.
+2. Only include businesses you directly observed in Google Search results.
+3. For "phone", extract ONLY the real 10-digit Indian mobile/WhatsApp number explicitly found in the search results (digits only, starting with 6, 7, 8, or 9). If no real 10-digit mobile number was found for a listing, set "phone": "". Prioritize real businesses that have publicly listed 10-digit numbers.
+Return ONLY a raw JSON array (no markdown fences, no commentary) of objects with keys: "name", "category", "address", "phone".`;
 
       const response = await Promise.race([
         generateTextWithFallback(ai, prompt, {
           tools: [{ googleSearch: {} }],
           systemInstruction:
-            'You are a local Indian business discovery researcher. Use Google Search to locate real, currently operating local businesses and return strictly a raw JSON array of objects.',
+            'You are a strict real-world Indian business directory researcher. Use Google Search to locate real, currently operating local businesses. Never fabricate business names or phone numbers.',
         }),
         new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('Google Search lead discovery timeout')), 4500)
+          setTimeout(() => reject(new Error('Google Search lead discovery timeout')), 18000)
         ),
       ]);
 
@@ -469,16 +469,23 @@ Return ONLY a raw JSON array (no markdown fences, no commentary) of 12 objects, 
       const batchSeenNames = new Set(excludeNameSet);
       const batchSeenPhones = new Set(excludePhoneSet);
 
+      const isValidRealIndianMobile = (digits: string): boolean => {
+        if (!/^[6-9]\d{9}$/.test(digits)) return false;
+        if (/^(\d)\1{9}$/.test(digits)) return false;
+        if (digits === '9876543210' || digits === '1234567890') return false;
+        return true;
+      };
+
       const leads = (Array.isArray(parsed) ? parsed : [])
         .map((item, idx) => {
           const cleanName = safeStr(item.name, 140);
-          const cleanPhone = safeStr(item.phone, 25).replace(/\D/g, '').slice(-10);
+          const rawDigits = safeStr(item.phone, 25).replace(/\D/g, '').slice(-10);
           return {
             id: `gsearch_${Date.now()}_${idx}`,
             name: cleanName,
             category: safeStr(item.category, 80) || category,
             address: safeStr(item.address, 220) || location,
-            phone: cleanPhone.length === 10 ? cleanPhone : '',
+            phone: isValidRealIndianMobile(rawDigits) ? rawDigits : '',
             sourceMode: 'Google Search (Gemini 2.5)',
           };
         })
@@ -502,7 +509,7 @@ Return ONLY a raw JSON array (no markdown fences, no commentary) of 12 objects, 
     }
   });
 
-  // 5b. Facebook Targeted Audience & Account Finder (Google Search Grounding)
+  // 5b. Facebook Targeted Audience & Community Finder (Real Pages & Groups via Google Search Grounding)
   app.post('/api/leads/facebook-audience', async (req: Request, res: Response) => {
     try {
       const location = safeStr(req.body?.location, 150);
@@ -522,37 +529,40 @@ Return ONLY a raw JSON array (no markdown fences, no commentary) of 12 objects, 
       );
 
       if (!location || !interest) {
-        res.status(400).json({ error: 'Location and target interest are required.' });
+        res.status(400).json({ error: 'Location and target category/interest are required.' });
         return;
       }
 
       const ai = getAiClient();
       const exclusionClause =
         excludeNames.length > 0
-          ? `\nDO NOT repeat any of these previously shown profiles/pages:\n- ${excludeNames.join('\n- ')}\n`
+          ? `\nDO NOT repeat any of these previously shown pages/groups:\n- ${excludeNames.join('\n- ')}\n`
           : '';
 
-      const prompt = `Use Google Search to find 12 real public Facebook Pages, local business accounts, or community groups/profiles located in "${location}" (${radius}) that strictly match ALL of the following audience targeting criteria:
-- Interest & Intent: "${interest}"
-- Behavior & Activity: "${behavior}"
-- Age Group / Segment: "${ageGroup}"
-- Account Type Filter: "${accountType}"${exclusionClause}
-Return ONLY a raw JSON array (no markdown fences) of 12 objects with keys:
-- "name": exact public Facebook Page / group / community profile name
-- "handle": "@handle_slug"
-- "accountType": "Business Page" | "Public Profile" | "Group Contributor"
-- "location": specific area/landmark inside ${location}
-- "intentSummary": 1 short sentence describing why they match "${interest}" & "${behavior}"
-- "profileUrl": real facebook.com URL if found, else "https://www.facebook.com/search/top?q=" + URL-encoded name & location`;
+      const prompt = `Use Google Search (including site:facebook.com) to find up to 12 REAL, LIVE public Facebook Pages, Business Accounts, and Public Facebook Groups located in or serving "${location}" (${radius}) matching:
+- Category / Target Interest: "${interest}"
+- Behavior / Intent: "${behavior}"
+- Segment: "${ageGroup}"
+- Requested Type: "${accountType}"${exclusionClause}
+STRICT TRUTH RULES:
+1. NEVER invent person names or fictional accounts. ONLY return real, live Facebook Pages, Business Accounts, or Public Groups found in Google Search results.
+2. Every result MUST have a real, exact "https://www.facebook.com/..." Page or "/groups/..." URL directly observed in search results (NEVER fabricate or use /search/ URLs).
+Return ONLY a raw JSON array (no markdown fences) of objects with keys:
+- "name": exact real public Facebook Page or Group title
+- "handle": "@slug" derived from the real Facebook URL
+- "accountType": "Business Page" | "Public Group"
+- "location": real area/city served around ${location}
+- "intentSummary": 1 short factual sentence describing what this Page/Group posts or serves
+- "profileUrl": exact real "https://www.facebook.com/..." URL from search results`;
 
       const response = await Promise.race([
         generateTextWithFallback(ai, prompt, {
           tools: [{ googleSearch: {} }],
           systemInstruction:
-            'You are a precision Meta/Facebook audience researcher for Indian local marketing. Return strictly a raw JSON array of public Facebook pages/accounts matching every specified targeting filter.',
+            'You are a precision Meta/Facebook researcher for India. Extract ONLY real, live Facebook Pages, Business Accounts, and Public Groups from Google Search results. Never invent fictional names or URLs.',
         }),
         new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('Facebook audience search timeout')), 4500)
+          setTimeout(() => reject(new Error('Facebook audience search timeout')), 18000)
         ),
       ]);
 
@@ -576,52 +586,60 @@ Return ONLY a raw JSON array (no markdown fences) of 12 objects with keys:
       const leads = (Array.isArray(parsed) ? parsed : [])
         .map((item, idx) => {
           const cleanName = safeStr(item.name, 140);
-          const normAccountType =
-            accountType === 'Public Profiles'
-              ? 'Public Profile'
-              : accountType === 'Business Pages'
-              ? 'Business Page'
-              : accountType === 'Group Contributors'
-              ? 'Group Contributor'
-              : item.accountType === 'Public Profile' ||
-                item.accountType === 'Business Page' ||
-                item.accountType === 'Group Contributor'
-              ? item.accountType
+          const rawUrl = safeStr(item.profileUrl, 320).replace(
+            /^https?:\/\/(m\.|web\.|mobile\.)?facebook\.com\//i,
+            'https://www.facebook.com/'
+          );
+
+          const isValidRealFbUrl =
+            rawUrl.startsWith('https://www.facebook.com/') &&
+            !rawUrl.includes('/search/') &&
+            rawUrl.length > 'https://www.facebook.com/'.length + 1;
+
+          if (!cleanName || !isValidRealFbUrl) {
+            return null;
+          }
+
+          const isGroupUrl = rawUrl.includes('/groups/');
+          const normAccountType: 'Business Page' | 'Public Group' =
+            accountType === 'Public Groups' ||
+            isGroupUrl ||
+            String(item.accountType || '').toLowerCase().includes('group')
+              ? 'Public Group'
               : 'Business Page';
 
           const rawHandle = safeStr(item.handle, 80);
+          const urlSlug = rawUrl
+            .replace('https://www.facebook.com/', '')
+            .replace(/^groups\//, '')
+            .split(/[/?#]/)[0];
           const cleanHandle = rawHandle
             ? rawHandle.startsWith('@')
               ? rawHandle
               : `@${rawHandle}`
+            : urlSlug
+            ? `@${urlSlug}`
             : `@${cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '.')}`;
 
-          const rawUrl = safeStr(item.profileUrl, 300);
-          const safeUrl =
-            rawUrl.startsWith('https://www.facebook.com/') ||
-            rawUrl.startsWith('https://facebook.com/')
-              ? rawUrl
-              : `https://www.facebook.com/search/top?q=${encodeURIComponent(`${cleanName} ${location}`)}`;
-
           return {
-            id: `fb_gsearch_${Date.now()}_${idx}`,
+            id: `fb_live_${Date.now()}_${idx}`,
             name: cleanName,
             handle: cleanHandle,
-            accountType: normAccountType as 'Public Profile' | 'Business Page' | 'Group Contributor',
+            accountType: normAccountType,
             location: safeStr(item.location, 140) || location,
             radius,
             interest,
             behavior,
             ageGroup,
             intentSummary:
-              safeStr(item.intentSummary, 200) ||
-              `Matches ${interest} (${behavior}) in ${location}`,
-            profileUrl: safeUrl,
-            sourceMode: 'Facebook + Google Search (Gemini)',
+              safeStr(item.intentSummary, 220) ||
+              `Live Facebook ${normAccountType} for ${interest} in ${location}`,
+            profileUrl: rawUrl,
+            sourceMode: 'Facebook Live Search (Gemini 2.5)',
           };
         })
-        .filter((item) => {
-          if (!item.name) return false;
+        .filter((item): item is NonNullable<typeof item> => {
+          if (!item) return false;
           const nk = item.name.toLowerCase().replace(/[^a-z0-9]/g, '');
           if (!nk || batchSeen.has(nk)) return false;
           batchSeen.add(nk);
@@ -629,7 +647,7 @@ Return ONLY a raw JSON array (no markdown fences) of 12 objects with keys:
         })
         .slice(0, 12);
 
-      res.json({ leads, provider: 'Facebook + Google Search (Gemini)' });
+      res.json({ leads, provider: 'Facebook Live Search (Gemini 2.5)' });
     } catch (err) {
       const status = getErrorStatus(err);
       res.status(status >= 400 && status < 600 ? status : 500).json({

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
+  AlertTriangle,
   Check,
   CheckCircle2,
   CheckSquare,
@@ -19,8 +20,9 @@ import {
 import type { BusinessProfile, LeadRecord } from '../../types';
 import { apiService } from '../../services/apiService';
 import {
-  generateTargetedFacebookAudience,
   getFacebookMessageUrl,
+  normalizeFacebookUrl,
+  sanitizeFacebookQuery,
   type FacebookAccountTypeOption,
   type FacebookAgeGroupOption,
   type FacebookAudienceLead,
@@ -88,9 +90,8 @@ const FB_AGE_GROUPS: FacebookAgeGroupOption[] = [
 
 const FB_ACCOUNT_TYPES: FacebookAccountTypeOption[] = [
   'All Account Types',
-  'Public Profiles',
   'Business Pages',
-  'Group Contributors',
+  'Public Groups',
 ];
 
 const FB_RADII = ['Within 5 km', 'Within 10 km', 'Within 25 km', 'City-wide'] as const;
@@ -120,6 +121,10 @@ export function FacebookAudiencePanel({
   const [results, setResults] = useState<FacebookAudienceLead[]>([]);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [messagedIds, setMessagedIds] = useState<Set<string>>(new Set());
+  const [copiedBanner, setCopiedBanner] = useState<{ name: string; searchUrl: string } | null>(
+    null
+  );
+  const [liveError, setLiveError] = useState<string | null>(null);
 
   const seenFbRef = useRef<{
     displayNames: string[];
@@ -195,6 +200,7 @@ export function FacebookAudiencePanel({
       return;
     }
 
+    setLiveError(null);
     if (mode === 'replace') setSearching(true);
     else setLoadingMore(true);
 
@@ -210,23 +216,19 @@ export function FacebookAudiencePanel({
         excludeHandles: Array.from(seenFbRef.current.handleKeys),
       });
 
-      let newLeads = recordAndFilterAudience(Array.isArray(data?.leads) ? data.leads : []);
-      let usedProvider = data?.provider || 'Precision Audience Filter Match';
+      const newLeads = recordAndFilterAudience(Array.isArray(data?.leads) ? data.leads : []);
+      const usedProvider = data?.provider || 'Facebook Live Search (Gemini 2.5)';
 
       if (newLeads.length === 0) {
-        const strictFallback = generateTargetedFacebookAudience({
-          location: location.trim(),
-          radius,
-          interest: activeInterest,
-          behavior,
-          ageGroup,
-          accountType,
-          count: 12,
-          excludeNames: seenFbRef.current.displayNames,
-          excludeHandles: seenFbRef.current.handleKeys,
-        });
-        newLeads = recordAndFilterAudience(strictFallback);
-        usedProvider = 'Precision Audience Filter Match';
+        if (mode === 'replace') {
+          setResults([]);
+          setSelectedIds(new Set());
+        }
+        const emptyMsg =
+          'No new verified Facebook Pages or Public Groups matched this query right now. Try adjusting your location/category or open live Facebook & Google Maps search below.';
+        setLiveError(emptyMsg);
+        onNotify('info', 'No new live Facebook Pages found', emptyMsg);
+        return;
       }
 
       setProviderUsed(usedProvider);
@@ -236,7 +238,7 @@ export function FacebookAudiencePanel({
         setSelectedIds(new Set(newLeads.map((l) => l.id)));
         onNotify(
           'success',
-          `Found ${newLeads.length} targeted Facebook leads`,
+          `Found ${newLeads.length} live Facebook Pages & Groups`,
           `Matched: ${activeInterest} · ${behavior}`
         );
       } else {
@@ -248,41 +250,21 @@ export function FacebookAudiencePanel({
         });
         onNotify(
           'success',
-          `Loaded ${newLeads.length} more matching Facebook leads`,
+          `Loaded ${newLeads.length} more real Facebook Pages & Groups`,
           `Source: ${usedProvider}`
         );
       }
-    } catch {
-      const strictFallback = generateTargetedFacebookAudience({
-        location: location.trim(),
-        radius,
-        interest: activeInterest,
-        behavior,
-        ageGroup,
-        accountType,
-        count: 12,
-        excludeNames: seenFbRef.current.displayNames,
-        excludeHandles: seenFbRef.current.handleKeys,
-      });
-      const newLeads = recordAndFilterAudience(strictFallback);
-      setProviderUsed('Precision Audience Filter Match');
-
+    } catch (err) {
+      const errMsg =
+        err instanceof Error
+          ? err.message
+          : 'Live Facebook search failed. Check your Gemini API Key in Settings / Environment Variables.';
       if (mode === 'replace') {
-        setResults(newLeads);
-        setSelectedIds(new Set(newLeads.map((l) => l.id)));
-      } else {
-        setResults((prev) => [...prev, ...newLeads]);
-        setSelectedIds((prev) => {
-          const next = new Set(prev);
-          for (const l of newLeads) next.add(l.id);
-          return next;
-        });
+        setResults([]);
+        setSelectedIds(new Set());
       }
-      onNotify(
-        'info',
-        `Loaded ${newLeads.length} targeted Facebook matches`,
-        `Filtered strictly for ${activeInterest} in ${location}.`
-      );
+      setLiveError(errMsg);
+      onNotify('error', 'Live Facebook search unavailable', errMsg);
     } finally {
       setSearching(false);
       setLoadingMore(false);
@@ -319,11 +301,13 @@ export function FacebookAudiencePanel({
 
   function handleSendDirectMessage(lead: FacebookAudienceLead) {
     const personalized = personalizeDm(dmTemplate, lead);
+    const cleanOpenUrl = normalizeFacebookUrl(lead.profileUrl, lead);
     copyMessageText(personalized);
     markLeadMessaged(lead.id);
+    setCopiedBanner({ name: lead.name, searchUrl: cleanOpenUrl });
     onNotify(
       'success',
-      'Message copied! Paste & Send in Facebook/Messenger',
+      'Message copied! Paste & send in Messenger / Facebook',
       `Personalized message ready for ${lead.name}`
     );
   }
@@ -521,15 +505,15 @@ export function FacebookAudiencePanel({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="min-w-0">
             <h2 className="font-display text-lg font-bold text-slate-900">
-              Facebook Targeted Audience & Account Finder
+              Facebook Live Pages, Business Accounts &amp; Groups Finder
             </h2>
             <p className="text-xs text-slate-500">
-              Precision multi-filter targeting for public Facebook profiles, business pages & group contributors—zero random results.
+              Real-time Google Search extraction of live Facebook Pages, Business Accounts &amp; Public Groups—zero invented person names.
             </p>
           </div>
           <span className="inline-flex items-center gap-1.5 rounded-md bg-blue-50 border border-blue-200 px-2.5 py-1 text-[11px] font-semibold text-blue-800 shrink-0">
             <Filter className="h-3 w-3" />
-            Strict 4-Filter Match
+            100% Live Web Grounded
           </span>
         </div>
 
@@ -677,6 +661,66 @@ export function FacebookAudiencePanel({
         )}
       </form>
 
+      {liveError && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 sm:p-5 space-y-3">
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="h-5 w-5 text-amber-600 shrink-0 mt-0.5" />
+            <div className="min-w-0 space-y-1">
+              <h3 className="font-display text-sm font-bold text-amber-950">
+                Live Facebook Search Requires a Configured Gemini API Key
+              </h3>
+              <p className="text-xs text-amber-900 break-words">{liveError}</p>
+              <p className="text-xs text-amber-800">
+                To extract 100% real, live Facebook Pages &amp; Public Groups (never fictional profiles), add{' '}
+                <code className="font-mono font-semibold">VITE_GEMINI_API_KEY</code> (or server{' '}
+                <code className="font-mono font-semibold">GEMINI_API_KEY</code>) in{' '}
+                <strong>Settings &rarr; Environment Variables / Secrets</strong>. Meanwhile, open live search directly:
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 pl-8">
+            <a
+              href={`https://www.facebook.com/search/pages/?q=${encodeURIComponent(
+                sanitizeFacebookQuery(
+                  `${activeInterest || 'Business'} ${location.split(',')[0] || location}`
+                )
+              )}`}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800"
+            >
+              Search Live Facebook Pages
+              <ExternalLink className="h-3 w-3" />
+            </a>
+            <a
+              href={`https://www.facebook.com/search/groups/?q=${encodeURIComponent(
+                sanitizeFacebookQuery(
+                  `${activeInterest || 'Community'} ${location.split(',')[0] || location}`
+                )
+              )}`}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-50"
+            >
+              Search Live Facebook Groups
+              <ExternalLink className="h-3 w-3" />
+            </a>
+            <a
+              href={`https://www.google.com/maps/search/${encodeURIComponent(
+                `${activeInterest || 'Local Business'} ${location.trim()}`
+              )}`}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+            >
+              <MapPin className="h-3.5 w-3.5" />
+              Search Google Maps
+              <ExternalLink className="h-3 w-3" />
+            </a>
+          </div>
+        </div>
+      )}
+
       {results.length > 0 && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Responsive Matched Audience Cards (Zero Horizontal Overflow on Any Screen) */}
@@ -716,13 +760,56 @@ export function FacebookAudiencePanel({
                   <UserPlus className="h-3.5 w-3.5" />
                   Save Selected ({selectedIds.size})
                 </button>
+                <a
+                  href={getFacebookMessageUrl()}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-50"
+                >
+                  <MessageSquare className="h-3.5 w-3.5" />
+                  Open Messenger
+                </a>
               </div>
             </div>
+
+            {copiedBanner && (
+              <div className="mx-4 mt-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-emerald-900">
+                    Message copied! Paste &amp; send in Messenger / Facebook
+                  </p>
+                  <p className="text-[11px] text-emerald-700 break-words">
+                    Ready for {copiedBanner.name}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <a
+                    href={getFacebookMessageUrl()}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 rounded-md bg-blue-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-blue-800"
+                  >
+                    <MessageSquare className="h-3 w-3" />
+                    Open Messenger
+                  </a>
+                  <a
+                    href={copiedBanner.searchUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100"
+                  >
+                    Find Profile
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                </div>
+              </div>
+            )}
 
             <div className="divide-y divide-slate-200">
               {results.map((lead) => {
                 const isMessaged = messagedIds.has(lead.id);
-                const messageUrl = getFacebookMessageUrl(lead.profileUrl);
+                const openUrl = normalizeFacebookUrl(lead.profileUrl, lead);
+                const messageUrl = getFacebookMessageUrl(openUrl);
 
                 return (
                   <div
@@ -765,7 +852,7 @@ export function FacebookAudiencePanel({
 
                       <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto sm:justify-end pl-7 sm:pl-0 shrink-0">
                         <a
-                          href={lead.profileUrl}
+                          href={openUrl}
                           target="_blank"
                           rel="noreferrer"
                           className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
@@ -914,7 +1001,7 @@ export function FacebookAudiencePanel({
 
                         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                           <a
-                            href={item.profileUrl}
+                            href={normalizeFacebookUrl(item.profileUrl, item)}
                             target="_blank"
                             rel="noreferrer"
                             className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
@@ -927,11 +1014,13 @@ export function FacebookAudiencePanel({
                             target="_blank"
                             rel="noreferrer"
                             onClick={() => {
+                              const cleanOpenUrl = normalizeFacebookUrl(item.profileUrl, item);
                               copyMessageText(item.personalizedMessage);
                               handleToggleQueueSent(item.id, true);
+                              setCopiedBanner({ name: item.name, searchUrl: cleanOpenUrl });
                               onNotify(
                                 'success',
-                                'Message copied! Paste & Send in Facebook/Messenger',
+                                'Message copied! Paste & send in Messenger / Facebook',
                                 `Personalized message ready for ${item.name}`
                               );
                             }}

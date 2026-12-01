@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
+  AlertTriangle,
   Check,
   CheckSquare,
   Copy,
@@ -17,7 +18,7 @@ import {
 } from 'lucide-react';
 import type { BusinessProfile, LeadRecord } from '../../types';
 import { apiService } from '../../services/apiService';
-import { generateSmartLocalLeads } from '../../services/localDirectoryGenerator';
+import { sanitizeFacebookQuery } from '../../services/facebookAudienceGenerator';
 import { normalizeIndianMobile, storageService } from '../../services/storageService';
 import { FacebookAudiencePanel } from './FacebookAudiencePanel';
 
@@ -86,6 +87,7 @@ export function LeadFinderTab({
   const [providerUsed, setProviderUsed] = useState<string | null>(null);
   const [results, setResults] = useState<DiscoveredLead[]>([]);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [liveError, setLiveError] = useState<string | null>(null);
 
   // Session-wide memory of every shown business name & phone number so nothing repeats
   const seenLeadsRef = useRef<{
@@ -161,6 +163,7 @@ export function LeadFinderTab({
       return;
     }
 
+    setLiveError(null);
     if (mode === 'replace') setSearching(true);
     else setLoadingMore(true);
 
@@ -175,19 +178,19 @@ export function LeadFinderTab({
         excludePhones,
       });
 
-      let newLeads = recordAndFilterUniqueLeads(Array.isArray(data?.leads) ? data.leads : []);
-      let usedProvider = data?.provider || 'Google Search (Gemini 2.5)';
+      const newLeads = recordAndFilterUniqueLeads(Array.isArray(data?.leads) ? data.leads : []);
+      const usedProvider = data?.provider || 'Google Search (Gemini 2.5)';
 
       if (newLeads.length === 0) {
-        const dynamicFallback = generateSmartLocalLeads(
-          location.trim(),
-          activeCategory,
-          12,
-          seenLeadsRef.current.displayNames,
-          seenLeadsRef.current.phones
-        );
-        newLeads = recordAndFilterUniqueLeads(dynamicFallback);
-        usedProvider = 'Smart Local Directory (Dynamic)';
+        if (mode === 'replace') {
+          setResults([]);
+          setSelectedIds(new Set());
+        }
+        const emptyMsg =
+          'No new verified businesses were returned from live search for this exact query. Try refining your location/category or use the live Google Maps & Facebook search links below.';
+        setLiveError(emptyMsg);
+        onNotify('info', 'No new live leads found', emptyMsg);
+        return;
       }
 
       setProviderUsed(usedProvider);
@@ -197,7 +200,7 @@ export function LeadFinderTab({
         setSelectedIds(new Set(newLeads.map((l) => l.id)));
         onNotify(
           'success',
-          `Found ${newLeads.length} fresh leads in ${location}`,
+          `Found ${newLeads.length} real verified leads in ${location}`,
           `Source: ${usedProvider}`
         );
       } else {
@@ -209,37 +212,21 @@ export function LeadFinderTab({
         });
         onNotify(
           'success',
-          `Loaded ${newLeads.length} more unique leads`,
+          `Loaded ${newLeads.length} more verified leads`,
           `Source: ${usedProvider}`
         );
       }
-    } catch {
-      const dynamicFallback = generateSmartLocalLeads(
-        location.trim(),
-        activeCategory,
-        12,
-        seenLeadsRef.current.displayNames,
-        seenLeadsRef.current.phones
-      );
-      const newLeads = recordAndFilterUniqueLeads(dynamicFallback);
-      setProviderUsed('Smart Local Directory (Dynamic)');
-
+    } catch (err) {
+      const errMsg =
+        err instanceof Error
+          ? err.message
+          : 'Live lead search failed. Check your Gemini API Key in Settings / Environment Variables.';
       if (mode === 'replace') {
-        setResults(newLeads);
-        setSelectedIds(new Set(newLeads.map((l) => l.id)));
-      } else {
-        setResults((prev) => [...prev, ...newLeads]);
-        setSelectedIds((prev) => {
-          const next = new Set(prev);
-          for (const l of newLeads) next.add(l.id);
-          return next;
-        });
+        setResults([]);
+        setSelectedIds(new Set());
       }
-      onNotify(
-        'info',
-        `Loaded ${newLeads.length} unique local leads in ${location}`,
-        'Generated via dynamic non-repeating local directory.'
-      );
+      setLiveError(errMsg);
+      onNotify('error', 'Live search unavailable', errMsg);
     } finally {
       setSearching(false);
       setLoadingMore(false);
@@ -541,7 +528,7 @@ export function LeadFinderTab({
             Location-Based Lead Finder & Bulk Outreach
           </h2>
           <p className="text-xs text-slate-500">
-            Search any locality & category via Google Places API or AI Local Directory fallback.
+            Search 100% real, currently operating local businesses &amp; verified phone numbers via Google Places &amp; Gemini Google Search.
           </p>
         </div>
 
@@ -620,6 +607,54 @@ export function LeadFinderTab({
         )}
       </form>
 
+      {liveError && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 sm:p-5 space-y-3">
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="h-5 w-5 text-amber-600 shrink-0 mt-0.5" />
+            <div className="min-w-0 space-y-1">
+              <h3 className="font-display text-sm font-bold text-amber-950">
+                Live Lead Search Requires a Configured Gemini API Key
+              </h3>
+              <p className="text-xs text-amber-900 break-words">{liveError}</p>
+              <p className="text-xs text-amber-800">
+                To fetch 100% real verified businesses (zero fake data), add your{' '}
+                <code className="font-mono font-semibold">VITE_GEMINI_API_KEY</code> (or server{' '}
+                <code className="font-mono font-semibold">GEMINI_API_KEY</code> /{' '}
+                <code className="font-mono font-semibold">GOOGLE_PLACES_API_KEY</code>) in{' '}
+                <strong>Settings &rarr; Environment Variables / Secrets</strong>.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 pl-8">
+            <a
+              href={`https://www.google.com/maps/search/${encodeURIComponent(
+                `${activeCategory || 'Local Business'} ${location.trim()}`
+              )}`}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+            >
+              <MapPin className="h-3.5 w-3.5" />
+              Open Live Google Maps Search
+              <ExternalLink className="h-3 w-3" />
+            </a>
+            <a
+              href={`https://www.facebook.com/search/pages/?q=${encodeURIComponent(
+                sanitizeFacebookQuery(
+                  `${activeCategory || 'Business'} ${location.split(',')[0] || location}`
+                )
+              )}`}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-50"
+            >
+              Open Live Facebook Search
+              <ExternalLink className="h-3 w-3" />
+            </a>
+          </div>
+        </div>
+      )}
+
       {results.length > 0 && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Discovered Leads Table */}
@@ -690,7 +725,7 @@ export function LeadFinderTab({
                       </td>
                       <td className="px-3 py-2.5 text-slate-600">{lead.address}</td>
                       <td className="px-3 py-2.5 font-mono tabular-nums font-medium text-slate-900 whitespace-nowrap">
-                        {lead.phone ? `+91 ${lead.phone}` : '—'}
+                        {lead.phone ? `+91 ${lead.phone}` : 'Unlisted'}
                       </td>
                       <td className="px-3 py-2.5 text-right">
                         {lead.phone && (
