@@ -157,6 +157,7 @@ export const apiService = {
   async discoverLeads(params: {
     location: string;
     category: string;
+    coords?: { lat: number; lng: number } | null;
     excludeNames?: string[];
     excludePhones?: string[];
   }): Promise<{
@@ -248,6 +249,7 @@ export const apiService = {
     behavior: FacebookBehaviorOption;
     ageGroup: FacebookAgeGroupOption;
     accountType: FacebookAccountTypeOption;
+    coords?: { lat: number; lng: number } | null;
     excludeNames?: string[];
     excludeHandles?: string[];
   }): Promise<{

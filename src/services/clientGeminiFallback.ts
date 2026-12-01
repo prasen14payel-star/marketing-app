@@ -209,6 +209,7 @@ export const clientGeminiFallback = {
   async discoverLeads(params: {
     location: string;
     category: string;
+    coords?: { lat: number; lng: number } | null;
     excludeNames?: string[];
     excludePhones?: string[];
   }): Promise<{
@@ -230,20 +231,26 @@ export const clientGeminiFallback = {
     const excludePhoneSet = new Set(
       (params.excludePhones ?? []).map((p) => p.replace(/\D/g, '').slice(-10)).filter((p) => p.length === 10)
     );
+    const coordClause =
+      params.coords &&
+      Number.isFinite(params.coords.lat) &&
+      Number.isFinite(params.coords.lng)
+        ? ` (exact GPS pin: ${params.coords.lat.toFixed(5)}, ${params.coords.lng.toFixed(5)})`
+        : '';
 
     const exclusionClause =
       excludeNames.length > 0
         ? `\nCRITICAL EXCLUSION LIST — DO NOT include any of these already-shown businesses:\n- ${excludeNames.join('\n- ')}\n`
         : '';
 
-    const searchPrompt = `Use Google Search to search live Google Maps listings, web directories (Justdial, Sulekha, IndiaMART, Shiksha), and official business websites for up to 12 REAL, currently operating "${params.category}" businesses, shops, schools, clinics, or institutes located in or around "${params.location}", India.${exclusionClause}
+    const searchPrompt = `Use Google Search to search live Google Maps listings, web directories (Justdial, Sulekha, IndiaMART, Shiksha), and official business websites for up to 12 REAL, currently operating "${params.category}" businesses, shops, schools, clinics, or institutes located in or around "${params.location}", India${coordClause}.${exclusionClause}
 STRICT TRUTH RULES:
 1. NEVER invent, guess, or pattern-generate any business name, address, or phone number.
 2. Only include businesses directly observed in your Google Search results.
 3. For "phone", extract ONLY the real 10-digit Indian mobile/WhatsApp number found in search results (digits only, starting with 6, 7, 8, or 9; if unlisted, set ""). Prioritize real listings that have publicly available phone numbers.
 Return ONLY a raw JSON array (no markdown fences, no extra text) of objects with keys: "name", "category", "address", "phone".`;
 
-    const plainPrompt = `List up to 12 REAL, well-known, publicly established "${params.category}" businesses, institutes, shops, clinics, or public directory listings actually operating in or around "${params.location}", India.${exclusionClause}
+    const plainPrompt = `List up to 12 REAL, well-known, publicly established "${params.category}" businesses, institutes, shops, clinics, or public directory listings actually operating in or around "${params.location}", India${coordClause}.${exclusionClause}
 STRICT TRUTH RULES:
 1. Include ONLY genuine, real-world organizations/businesses you know with high certainty from verified public directories (Justdial, Google Maps, Shiksha, Sulekha, official websites). NEVER invent fictional names.
 2. For "phone", ONLY provide a real 10-digit Indian mobile/WhatsApp number (starting with 6, 7, 8, or 9) if you are 100% certain of its real publicly listed helpline/office number; otherwise set "phone": "" (never guess or pattern-generate digits).
@@ -310,6 +317,7 @@ Return ONLY a valid JSON array of objects with keys: "name", "category", "addres
     behavior: string;
     ageGroup: string;
     accountType: string;
+    coords?: { lat: number; lng: number } | null;
     excludeNames?: string[];
   }) {
     const ai = getBrowserAiClient();
@@ -317,13 +325,19 @@ Return ONLY a valid JSON array of objects with keys: "name", "category", "addres
     const excludeNameSet = new Set(
       excludeNames.map((n) => n.toLowerCase().replace(/[^a-z0-9]/g, ''))
     );
+    const coordClause =
+      params.coords &&
+      Number.isFinite(params.coords.lat) &&
+      Number.isFinite(params.coords.lng)
+        ? ` (exact GPS pin: ${params.coords.lat.toFixed(5)}, ${params.coords.lng.toFixed(5)})`
+        : '';
 
     const exclusionClause =
       excludeNames.length > 0
         ? `\nDO NOT repeat any of these previously shown pages/groups:\n- ${excludeNames.join('\n- ')}\n`
         : '';
 
-    const searchPrompt = `Use Google Search (including site:facebook.com) to find up to 12 REAL, LIVE public Facebook Pages, Business Accounts, and Public Facebook Groups in or serving "${params.location}" (${params.radius}) matching:
+    const searchPrompt = `Use Google Search (including site:facebook.com) to find up to 12 REAL, LIVE public Facebook Pages, Business Accounts, and Public Facebook Groups in or serving "${params.location}"${coordClause} (${params.radius}) matching:
 - Category / Target Interest: "${params.interest}"
 - Behavior / Intent: "${params.behavior}"
 - Segment: "${params.ageGroup}"
@@ -333,7 +347,7 @@ STRICT TRUTH RULES:
 2. Every item MUST include its real "https://www.facebook.com/..." URL from search results (never fabricated or /search/ URLs).
 Return ONLY a raw JSON array of objects with keys: name, handle, accountType ("Business Page" | "Public Group"), location, intentSummary, profileUrl.`;
 
-    const plainPrompt = `List up to 12 REAL, publicly known Facebook Pages, Business Accounts, and Public Facebook Groups serving "${params.location}" (${params.radius}) matching "${params.interest}" (${params.behavior}, ${params.ageGroup}, ${params.accountType}).${exclusionClause}
+    const plainPrompt = `List up to 12 REAL, publicly known Facebook Pages, Business Accounts, and Public Facebook Groups serving "${params.location}"${coordClause} (${params.radius}) matching "${params.interest}" (${params.behavior}, ${params.ageGroup}, ${params.accountType}).${exclusionClause}
 STRICT TRUTH RULES:
 1. NEVER invent person names or fictional profiles. Include ONLY verified public organizations, local community groups, colleges, coaching brands, or businesses with genuine known "https://www.facebook.com/..." Page or "/groups/..." URLs.
 2. Do NOT use "/search/" URLs. Only include items whose real public Facebook Page/Group URL you know accurately.
