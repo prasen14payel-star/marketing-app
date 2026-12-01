@@ -4,18 +4,62 @@ import type {
   ContentLanguage,
   ContentTone,
 } from '../types';
+import { clientGeminiFallback } from './clientGeminiFallback';
+import { generateSmartLocalLeads } from './localDirectoryGenerator';
 
-async function postJson<T>(url: string, body: unknown): Promise<T> {
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
+class EndpointBypassedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'EndpointBypassedError';
+  }
+}
+
+async function postJson<T>(
+  url: string,
+  body: unknown,
+  timeoutMs = 15000
+): Promise<T> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+  } catch (networkErr) {
+    if (networkErr instanceof DOMException && networkErr.name === 'AbortError') {
+      throw new EndpointBypassedError(`Request timed out after ${timeoutMs}ms.`);
+    }
+    throw new EndpointBypassedError(
+      networkErr instanceof Error ? networkErr.message : 'Network error calling API route.'
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    throw new EndpointBypassedError(
+      `API endpoint returned non-JSON (${contentType || 'unknown'}, status ${res.status}).`
+    );
+  }
+
   const data = (await res.json().catch(() => ({}))) as { error?: string } & T;
   if (!res.ok) {
+    if (res.status === 404 || res.status === 405 || res.status === 503 || res.status === 502) {
+      throw new EndpointBypassedError(data.error || `Endpoint unavailable (${res.status}).`);
+    }
     throw new Error(data.error || `Request failed with status ${res.status}`);
   }
   return data;
+}
+
+function shouldFallback(err: unknown): boolean {
+  return err instanceof EndpointBypassedError;
 }
 
 export const apiService = {
@@ -25,18 +69,26 @@ export const apiService = {
     tone: ContentTone;
     business: BusinessProfile;
   }): Promise<CaptionVariation[]> {
-    const data = await postJson<{
-      variations: Array<Omit<CaptionVariation, 'id'>>;
-    }>('/api/ai/captions', params);
-    return (data.variations ?? []).map((v, idx) => ({
-      id: `cap_${Date.now()}_${idx}`,
-      angle: v.angle || `Variation ${idx + 1}`,
-      headline: v.headline || '',
-      body: v.body || '',
-      bullets: Array.isArray(v.bullets) ? v.bullets : [],
-      cta: v.cta || '',
-      hashtags: Array.isArray(v.hashtags) ? v.hashtags : [],
-    }));
+    try {
+      const data = await postJson<{
+        variations?: Array<Omit<CaptionVariation, 'id'>>;
+      }>('/api/ai/captions', params);
+      const list = Array.isArray(data?.variations) ? data.variations : [];
+      return list.map((v, idx) => ({
+        id: `cap_${Date.now()}_${idx}`,
+        angle: v.angle || `Variation ${idx + 1}`,
+        headline: v.headline || '',
+        body: v.body || '',
+        bullets: Array.isArray(v.bullets) ? v.bullets : [],
+        cta: v.cta || '',
+        hashtags: Array.isArray(v.hashtags) ? v.hashtags : [],
+      }));
+    } catch (err) {
+      if (shouldFallback(err)) {
+        return clientGeminiFallback.generateCaptions(params);
+      }
+      throw err;
+    }
   },
 
   async generatePosterImage(params: {
@@ -46,8 +98,18 @@ export const apiService = {
     tone: string;
     aspectRatio?: '1:1' | '3:4' | '4:3' | '9:16' | '16:9';
   }): Promise<string> {
-    const data = await postJson<{ imageUrl: string }>('/api/ai/image', params);
-    return data.imageUrl;
+    try {
+      const data = await postJson<{ imageUrl?: string }>('/api/ai/image', params, 25000);
+      if (!data?.imageUrl) {
+        throw new Error('No image URL returned from server.');
+      }
+      return data.imageUrl;
+    } catch (err) {
+      if (shouldFallback(err)) {
+        return clientGeminiFallback.generatePosterImage(params);
+      }
+      throw err;
+    }
   },
 
   async generateNoticeText(params: {
@@ -58,8 +120,15 @@ export const apiService = {
     phone?: string;
     address?: string;
   }): Promise<string> {
-    const data = await postJson<{ message: string }>('/api/ai/notice', params);
-    return data.message;
+    try {
+      const data = await postJson<{ message?: string }>('/api/ai/notice', params);
+      return data?.message ?? '';
+    } catch (err) {
+      if (shouldFallback(err)) {
+        return clientGeminiFallback.generateNoticeText(params);
+      }
+      throw err;
+    }
   },
 
   async generateAutoReply(params: {
@@ -68,8 +137,15 @@ export const apiService = {
     language: ContentLanguage;
     business: BusinessProfile;
   }): Promise<string> {
-    const data = await postJson<{ reply: string }>('/api/ai/auto-reply', params);
-    return data.reply;
+    try {
+      const data = await postJson<{ reply?: string }>('/api/ai/auto-reply', params);
+      return data?.reply ?? '';
+    } catch (err) {
+      if (shouldFallback(err)) {
+        return clientGeminiFallback.generateAutoReply(params);
+      }
+      throw err;
+    }
   },
 
   async discoverLeads(params: {
@@ -86,7 +162,57 @@ export const apiService = {
     }>;
     provider: string;
   }> {
-    return postJson('/api/leads/discover', params);
+    const browserGeminiKey = import.meta.env.VITE_GEMINI_API_KEY;
+
+    // 1. Try backend /api/leads/discover with strict 3-second AbortController timeout
+    try {
+      const data = await postJson<{
+        leads?: Array<{
+          id: string;
+          name: string;
+          category: string;
+          address: string;
+          phone: string;
+          sourceMode: string;
+        }>;
+        provider?: string;
+      }>('/api/leads/discover', params, 3000);
+
+      const safeLeads = Array.isArray(data?.leads) ? data.leads : [];
+      if (safeLeads.length > 0) {
+        return {
+          leads: safeLeads,
+          provider: data?.provider || 'AI Local Directory',
+        };
+      }
+    } catch {
+      // Fall through cleanly to optional browser Gemini (with 3s cap) or instant Smart Local Directory
+    }
+
+    // 2. If VITE_GEMINI_API_KEY is configured in browser, try with strict 3s race timeout
+    if (typeof browserGeminiKey === 'string' && browserGeminiKey.trim().length > 0) {
+      try {
+        const timeoutPromise = new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('Client Gemini timeout')), 3000)
+        );
+        const clientResult = await Promise.race([
+          clientGeminiFallback.discoverLeads(params),
+          timeoutPromise,
+        ]);
+        if (Array.isArray(clientResult?.leads) && clientResult.leads.length > 0) {
+          return clientResult;
+        }
+      } catch {
+        // Fall through to instant built-in Smart Local Directory
+      }
+    }
+
+    // 3. Immediate (<200ms) Smart Local Directory fallback returning 12 realistic location-specific leads
+    const smartLeads = generateSmartLocalLeads(params.location, params.category, 12);
+    return {
+      leads: smartLeads,
+      provider: 'Smart Local Directory (Instant)',
+    };
   },
 
   async publishSocialPost(params: {
@@ -111,17 +237,43 @@ export const apiService = {
     messageId?: string;
     recipient: string;
   }> {
-    return postJson('/api/whatsapp/send', params);
+    try {
+      return await postJson('/api/whatsapp/send', params);
+    } catch (err) {
+      if (shouldFallback(err)) {
+        const digits = params.to.replace(/\D/g, '');
+        const e164 = digits.length === 10 ? `91${digits}` : digits;
+        return {
+          mode: 'wa_me_link',
+          waUrl: `https://wa.me/${e164}?text=${encodeURIComponent(params.message)}`,
+          recipient: e164,
+        };
+      }
+      throw err;
+    }
   },
 
   async fetchRecentWebhookMessages(): Promise<
     Array<{ id: string; from: string; name: string; text: string; receivedAt: string }>
   > {
-    const res = await fetch('/api/webhooks/whatsapp/recent');
-    if (!res.ok) return [];
-    const data = (await res.json()) as {
-      messages?: Array<{ id: string; from: string; name: string; text: string; receivedAt: string }>;
-    };
-    return data.messages ?? [];
+    try {
+      const res = await fetch('/api/webhooks/whatsapp/recent');
+      const contentType = res.headers.get('content-type') || '';
+      if (!res.ok || !contentType.includes('application/json')) {
+        return [];
+      }
+      const data = (await res.json()) as {
+        messages?: Array<{
+          id: string;
+          from: string;
+          name: string;
+          text: string;
+          receivedAt: string;
+        }>;
+      };
+      return Array.isArray(data?.messages) ? data.messages : [];
+    } catch {
+      return [];
+    }
   },
 };

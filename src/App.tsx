@@ -736,6 +736,7 @@ export default function App() {
                   <LeadFinderTab
                     key={`leads_${activeBusiness.id}`}
                     business={activeBusiness}
+                    loggedInMobile={currentMobile}
                     onLeadsAdded={() => refreshBusinessData(activeBusiness.id)}
                     onCampaignLogged={() => refreshBusinessData(activeBusiness.id)}
                     onNotify={notify}

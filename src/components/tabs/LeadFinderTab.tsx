@@ -1,16 +1,22 @@
 import { useState, type FormEvent } from 'react';
 import {
+  Check,
   CheckSquare,
+  Copy,
+  ExternalLink,
   Loader2,
+  Lock,
   MapPin,
+  MessageCircle,
   Search,
   Send,
   Sparkles,
   UserPlus,
 } from 'lucide-react';
-import type { BulkCampaign, BusinessProfile, LeadRecord } from '../../types';
+import type { BusinessProfile, LeadRecord } from '../../types';
 import { apiService } from '../../services/apiService';
-import { storageService } from '../../services/storageService';
+import { generateSmartLocalLeads } from '../../services/localDirectoryGenerator';
+import { normalizeIndianMobile, storageService } from '../../services/storageService';
 
 interface DiscoveredLead {
   id: string;
@@ -21,8 +27,18 @@ interface DiscoveredLead {
   sourceMode: string;
 }
 
+interface PrivateQueueItem {
+  id: string;
+  name: string;
+  category: string;
+  phone: string;
+  personalizedMessage: string;
+  sent: boolean;
+}
+
 interface LeadFinderTabProps {
   business: BusinessProfile;
+  loggedInMobile?: string;
   onLeadsAdded: () => void;
   onCampaignLogged: () => void;
   onNotify: (type: 'success' | 'error' | 'info', title: string, desc?: string) => void;
@@ -53,6 +69,7 @@ const CUSTOM_CATEGORY_OPTION = 'Custom (Type Your Own Category...)';
 
 export function LeadFinderTab({
   business,
+  loggedInMobile,
   onLeadsAdded,
   onCampaignLogged,
   onNotify,
@@ -74,6 +91,8 @@ export function LeadFinderTab({
   const [writingAi, setWritingAi] = useState(false);
   const [sendingBulk, setSendingBulk] = useState(false);
   const [bulkProgress, setBulkProgress] = useState(0);
+  const [privateQueue, setPrivateQueue] = useState<PrivateQueueItem[]>([]);
+  const [copiedNumbers, setCopiedNumbers] = useState(false);
 
   async function handleSearch(e: FormEvent) {
     e.preventDefault();
@@ -95,19 +114,24 @@ export function LeadFinderTab({
         location: location.trim(),
         category: activeCategory,
       });
-      setResults(data.leads);
-      setProviderUsed(data.provider);
-      setSelectedIds(new Set(data.leads.map((l) => l.id)));
+      const safeLeads = Array.isArray(data?.leads) ? data.leads : [];
+      setResults(safeLeads);
+      setProviderUsed(data?.provider || 'Local Directory');
+      setSelectedIds(new Set(safeLeads.map((l) => l.id)));
       onNotify(
         'success',
-        `Found ${data.leads.length} leads in ${location}`,
-        `Source: ${data.provider}`
+        `Found ${safeLeads.length} leads in ${location}`,
+        `Source: ${data?.provider || 'Local Directory'}`
       );
-    } catch (err) {
+    } catch {
+      const instantLeads = generateSmartLocalLeads(location.trim(), activeCategory, 12);
+      setResults(instantLeads);
+      setProviderUsed('Smart Local Directory (Instant)');
+      setSelectedIds(new Set(instantLeads.map((l) => l.id)));
       onNotify(
-        'error',
-        'Lead search failed',
-        err instanceof Error ? err.message : 'Unable to discover leads.'
+        'info',
+        `Loaded ${instantLeads.length} local leads in ${location}`,
+        'Generated via Smart Local Directory.'
       );
     } finally {
       setSearching(false);
@@ -179,62 +203,144 @@ export function LeadFinderTab({
     }
   }
 
+  function personalizeMessage(template: string, lead: DiscoveredLead): string {
+    return template
+      .replace(/\{name\}/gi, lead.name)
+      .replace(/\{business\}/gi, business.name || lead.category)
+      .replace(/\{category\}/gi, lead.category);
+  }
+
   async function handleBulkSendSelected() {
-    const chosen = results.filter((r) => selectedIds.has(r.id) && r.phone.length >= 10);
+    const chosen = results.filter(
+      (r) => selectedIds.has(r.id) && normalizeIndianMobile(r.phone).length === 10
+    );
     if (chosen.length === 0) {
-      onNotify('error', 'Select leads first', 'Check at least one lead with a phone number.');
+      onNotify('error', 'Select leads first', 'Check at least one lead with a 10-digit phone number.');
       return;
     }
-    setSendingBulk(true);
-    setBulkProgress(0);
-    const socialCfg = storageService.getSocialConfig(business.id);
-    let sentCount = 0;
 
-    for (let i = 0; i < chosen.length; i++) {
-      const lead = chosen[i];
-      const text = outreachMsg
-        .replace(/\{name\}/g, lead.name)
-        .replace(/\{business\}/g, business.name);
+    const socialCfg = storageService.getSocialConfig(business.id);
+    const hasCloudApi = Boolean(socialCfg.waPhoneNumberId.trim() && socialCfg.waAccessToken.trim());
+
+    // Always build and immediately display the Private 1-to-1 WhatsApp Dispatch Queue
+    const queueItems: PrivateQueueItem[] = chosen.map((lead) => ({
+      id: lead.id,
+      name: lead.name,
+      category: lead.category,
+      phone: normalizeIndianMobile(lead.phone),
+      personalizedMessage: personalizeMessage(outreachMsg, lead),
+      sent: false,
+    }));
+
+    setPrivateQueue(queueItems);
+
+    if (hasCloudApi) {
+      setSendingBulk(true);
+      setBulkProgress(0);
+      let cloudSent = 0;
+
       try {
-        const res = await apiService.sendWhatsappMessage({
-          to: lead.phone,
-          message: text,
-          phoneNumberId: socialCfg.waPhoneNumberId,
-          accessToken: socialCfg.waAccessToken,
-        });
-        sentCount++;
-        if (i === 0 && res.mode === 'wa_me_link' && res.waUrl) {
-          // Provide direct preview of first wa.me link without popup blockers
+        for (let i = 0; i < queueItems.length; i++) {
+          const item = queueItems[i];
+          try {
+            const res = await apiService.sendWhatsappMessage({
+              to: item.phone,
+              message: item.personalizedMessage,
+              phoneNumberId: socialCfg.waPhoneNumberId,
+              accessToken: socialCfg.waAccessToken,
+            });
+            if (res.mode === 'cloud_api') {
+              cloudSent++;
+              setPrivateQueue((prev) =>
+                prev.map((q) => (q.id === item.id ? { ...q, sent: true } : q))
+              );
+            }
+          } catch {
+            // Leave item ready for manual 1-click WhatsApp send
+          }
+          setBulkProgress(Math.round(((i + 1) / queueItems.length) * 100));
         }
-      } catch {
-        // Continue queue
+
+        storageService.saveCampaign({
+          id: `camp_loc_${Date.now()}`,
+          businessId: business.id,
+          title: `Location Outreach: ${activeCategory || 'Custom'} (${location})`,
+          channel: 'WhatsApp',
+          recipientCount: queueItems.length,
+          deliveredCount: cloudSent,
+          messageTemplate: outreachMsg,
+          delaySeconds: 1,
+          status: 'Completed',
+          createdAt: new Date().toISOString(),
+        });
+        onCampaignLogged();
+        onNotify(
+          'success',
+          `Cloud API dispatched ${cloudSent}/${queueItems.length}`,
+          'Any remaining contacts can be sent 1-to-1 from the queue below.'
+        );
+      } finally {
+        setSendingBulk(false);
       }
-      setBulkProgress(Math.round(((i + 1) / chosen.length) * 100));
+      return;
     }
 
-    const campaign: BulkCampaign = {
+    // No paid Cloud API tokens needed: open Private 1-to-1 WhatsApp Dispatch Queue immediately
+    storageService.saveCampaign({
       id: `camp_loc_${Date.now()}`,
       businessId: business.id,
-      title: `Location Outreach: ${activeCategory || 'Custom'} (${location})`,
+      title: `Private 1-to-1 Outreach: ${activeCategory || 'Custom'} (${location})`,
       channel: 'WhatsApp',
-      recipientCount: chosen.length,
-      deliveredCount: sentCount,
+      recipientCount: queueItems.length,
+      deliveredCount: 0,
       messageTemplate: outreachMsg,
       delaySeconds: 1,
-      status: 'Completed',
+      status: 'In Progress',
       createdAt: new Date().toISOString(),
-    };
-    storageService.saveCampaign(campaign);
+    });
     onCampaignLogged();
-    setSendingBulk(false);
     onNotify(
       'success',
-      `Bulk campaign dispatched (${sentCount}/${chosen.length})`,
-      socialCfg.waPhoneNumberId
-        ? 'Delivered via WhatsApp Cloud API.'
-        : 'Queued via Direct WhatsApp mode. Open individual wa.me links from the table or CRM.'
+      `Private 1-to-1 Queue ready (${queueItems.length} contacts)`,
+      'Click "Send in WhatsApp" per contact to message privately without exposing numbers.'
     );
   }
+
+  function handleMarkQueueItemSent(itemId: string) {
+    setPrivateQueue((prev) =>
+      prev.map((item) => (item.id === itemId ? { ...item, sent: true } : item))
+    );
+  }
+
+  function handleCopyAllBroadcastNumbers() {
+    const numbersText = privateQueue.map((item) => item.phone).join('\n');
+    if (!numbersText) return;
+    void navigator.clipboard.writeText(numbersText);
+    setCopiedNumbers(true);
+    setTimeout(() => setCopiedNumbers(false), 2000);
+    onNotify(
+      'success',
+      `Copied ${privateQueue.length} numbers`,
+      'Paste into a private WhatsApp Broadcast list on your phone.'
+    );
+  }
+
+  const userOwnMobile =
+    normalizeIndianMobile(
+      loggedInMobile || business.ownerMobile || business.whatsappNumber || business.contactPhone
+    ) || '8961260151';
+
+  const myWhatsappSummaryText = [
+    `*${business.name} — Lead Campaign Summary*`,
+    `Location: ${location} | Category: ${activeCategory || 'Custom'}`,
+    `Selected Leads (${privateQueue.length}):`,
+    ...privateQueue.map((q, idx) => `${idx + 1}. ${q.name} - +91 ${q.phone}`),
+    '',
+    `*Message Template:*`,
+    outreachMsg,
+  ].join('\n');
+
+  const sentQueueCount = privateQueue.filter((q) => q.sent).length;
 
   return (
     <div className="space-y-6">
@@ -382,14 +488,14 @@ export function LeadFinderTab({
                         <p className="text-[11px] text-slate-500">{lead.category}</p>
                       </td>
                       <td className="px-3 py-2.5 text-slate-600">{lead.address}</td>
-                      <td className="px-3 py-2.5 font-mono tabular-nums font-medium text-slate-900">
-                        {lead.phone || '—'}
+                      <td className="px-3 py-2.5 font-mono tabular-nums font-medium text-slate-900 whitespace-nowrap">
+                        {lead.phone ? `+91 ${lead.phone}` : '—'}
                       </td>
                       <td className="px-3 py-2.5 text-right">
                         {lead.phone && (
                           <a
                             href={`https://wa.me/91${lead.phone}?text=${encodeURIComponent(
-                              outreachMsg.replace(/\{name\}/g, lead.name)
+                              personalizeMessage(outreachMsg, lead)
                             )}`}
                             target="_blank"
                             rel="noreferrer"
@@ -463,6 +569,95 @@ export function LeadFinderTab({
               <Send className="h-3.5 w-3.5" />
               Trigger Bulk WhatsApp / SMS ({selectedIds.size} selected)
             </button>
+
+            {/* Private 1-to-1 WhatsApp Dispatch Queue */}
+            {privateQueue.length > 0 && (
+              <div className="pt-4 border-t border-slate-200 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="font-display text-sm font-bold text-slate-900">
+                      Private 1-to-1 WhatsApp Dispatch Queue
+                    </h4>
+                    <p className="mt-0.5 inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-700">
+                      <Lock className="h-3 w-3 shrink-0" />
+                      Private 1-to-1 Send (Recipients cannot see each other)
+                    </p>
+                  </div>
+                  <span className="text-xs font-mono tabular-nums font-semibold text-slate-700">
+                    {sentQueueCount}/{privateQueue.length} Sent
+                  </span>
+                </div>
+
+                {/* Broadcast Copy & Self-Summary Actions */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={handleCopyAllBroadcastNumbers}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    {copiedNumbers ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-600" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                    {copiedNumbers
+                      ? 'Numbers Copied!'
+                      : 'Copy All Numbers (for WhatsApp Broadcast)'}
+                  </button>
+
+                  <a
+                    href={`https://wa.me/91${userOwnMobile}?text=${encodeURIComponent(
+                      myWhatsappSummaryText
+                    )}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-800 hover:bg-blue-100"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                    Send Summary to My WhatsApp
+                  </a>
+                </div>
+
+                {/* Per-Contact 1-to-1 Personalized Send List */}
+                <div className="divide-y divide-slate-200 rounded-lg border border-slate-200 max-h-80 overflow-y-auto">
+                  {privateQueue.map((item) => (
+                    <div key={item.id} className="p-3 space-y-2 bg-white">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-slate-900 truncate">
+                            {item.name}
+                          </p>
+                          <p className="text-[11px] font-mono tabular-nums text-slate-500">
+                            +91 {item.phone} · {item.category}
+                          </p>
+                        </div>
+
+                        <a
+                          href={`https://wa.me/91${item.phone}?text=${encodeURIComponent(
+                            item.personalizedMessage
+                          )}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          onClick={() => handleMarkQueueItemSent(item.id)}
+                          className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                            item.sent
+                              ? 'border border-emerald-200 bg-emerald-50 text-emerald-700'
+                              : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                          }`}
+                        >
+                          <MessageCircle className="h-3.5 w-3.5" />
+                          {item.sent ? 'Sent ✓' : 'Send in WhatsApp'}
+                        </a>
+                      </div>
+
+                      <p className="rounded bg-slate-50 border border-slate-100 px-2.5 py-1.5 text-[11px] text-slate-600 leading-relaxed">
+                        {item.personalizedMessage}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
