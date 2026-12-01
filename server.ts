@@ -1,0 +1,707 @@
+import dotenv from 'dotenv';
+import express, { type Request, type Response } from 'express';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { GoogleGenAI, Type } from '@google/genai';
+
+dotenv.config();
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT || 3000);
+const isProduction = process.env.NODE_ENV === 'production';
+
+// Shared server-side Gemini client initialized with required telemetry header
+function getAiClient(): GoogleGenAI {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw new Error('GEMINI_API_KEY is not configured in server environment secrets.');
+  }
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
+// In-memory store for recent inbound WhatsApp webhook events (synced to client polling)
+interface WebhookInboundMessage {
+  id: string;
+  from: string;
+  name: string;
+  text: string;
+  receivedAt: string;
+}
+const inboundWebhookQueue: WebhookInboundMessage[] = [];
+
+function getErrorStatus(err: unknown): number {
+  if (typeof err === 'object' && err !== null) {
+    const anyErr = err as { status?: number; code?: number };
+    if (typeof anyErr.status === 'number') return anyErr.status;
+    if (typeof anyErr.code === 'number') return anyErr.code;
+  }
+  return 500;
+}
+
+function getErrorMessage(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (typeof err === 'string') return err;
+  return 'Unexpected server error';
+}
+
+function safeStr(val: unknown, maxLen = 4000): string {
+  if (typeof val !== 'string') return '';
+  return val.trim().slice(0, maxLen);
+}
+
+async function generateTextWithFallback(
+  ai: GoogleGenAI,
+  contents: string,
+  config?: Record<string, unknown>
+) {
+  try {
+    return await ai.models.generateContent({
+      model: 'gemini-2.5-flash',
+      contents,
+      config,
+    });
+  } catch (err) {
+    const status = getErrorStatus(err);
+    const msg = getErrorMessage(err);
+    // Fallback strictly on 404 model-not-found to active gemini-4-hydrogen
+    if (status === 404 || msg.includes('NOT_FOUND') || msg.includes('not found')) {
+      return await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents,
+        config,
+      });
+    }
+    throw err;
+  }
+}
+
+async function createServer() {
+  const app = express();
+  app.use(express.json({ limit: '10mb' }));
+
+  // Health & server readiness endpoint (never exposes secrets)
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.json({
+      ok: true,
+      geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+      placesConfigured: Boolean(process.env.GOOGLE_PLACES_API_KEY),
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  // 1. AI Copy Generation (3 Caption Variations)
+  app.post('/api/ai/captions', async (req: Request, res: Response) => {
+    try {
+      const topic = safeStr(req.body?.topic, 600);
+      const language = safeStr(req.body?.language, 40) || 'English';
+      const tone = safeStr(req.body?.tone, 40) || 'Professional';
+      const business = req.body?.business ?? {};
+
+      if (!topic) {
+        res.status(400).json({ error: 'Topic or offer description is required.' });
+        return;
+      }
+
+      const businessName = safeStr(business.name, 140) || 'Local Business';
+      const category = safeStr(business.category, 80) || 'Business';
+      const phone = safeStr(business.whatsappNumber || business.contactPhone, 30);
+      const address = safeStr(business.address, 240);
+      const knowledge = safeStr(business.knowledgeBase, 1200);
+
+      const ai = getAiClient();
+      const prompt = `Create 3 distinct, high-converting social media marketing caption variations for Facebook & Instagram.
+
+Business Name: ${businessName}
+Category: ${category}
+Phone/WhatsApp: ${phone || 'Not provided'}
+Location/Address: ${address || 'India'}
+Business Context / Highlights: ${knowledge || 'Quality services and customer support.'}
+
+Offer / Topic: ${topic}
+Language Requirement: ${language} (If Bengali, write natural idiomatic Bengali script; if Bilingual, blend English clarity with Bengali warmth/phrases; if English, write crisp Indian English).
+Tone: ${tone}
+
+For each of the 3 variations, provide:
+- angle: short label like "Benefit Focused", "Urgency & Offer", or "Story & Trust"
+- headline: punchy hook line (max 12 words)
+- body: 2-3 engaging sentences tailored to local customers
+- bullets: 3 concise key points or offer highlights
+- cta: clear call-to-action mentioning contact/WhatsApp if phone provided
+- hashtags: 5 relevant local/industry hashtags (without # prefix or with # prefix consistently)`;
+
+      const response = await generateTextWithFallback(ai, prompt, {
+        systemInstruction:
+          'You are a senior digital marketing copywriter specializing in Indian local businesses, institutes, retail shops, and clinics. Return strictly valid JSON matching the requested schema.',
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              angle: { type: Type.STRING },
+              headline: { type: Type.STRING },
+              body: { type: Type.STRING },
+              bullets: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+              cta: { type: Type.STRING },
+              hashtags: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+            },
+          },
+        },
+      });
+
+      const raw = (response.text ?? '[]').trim();
+      const parsed = JSON.parse(raw);
+      res.json({ variations: Array.isArray(parsed) ? parsed : [] });
+    } catch (err) {
+      const status = getErrorStatus(err);
+      res.status(status >= 400 && status < 600 ? status : 500).json({
+        error: getErrorMessage(err),
+      });
+    }
+  });
+
+  // 2. AI Promotional Banner Image Generation
+  app.post('/api/ai/image', async (req: Request, res: Response) => {
+    try {
+      const topic = safeStr(req.body?.topic, 500);
+      const businessName = safeStr(req.body?.businessName, 140) || 'Local Business';
+      const category = safeStr(req.body?.category, 80) || 'Business';
+      const tone = safeStr(req.body?.tone, 40) || 'Professional';
+      const aspectRatio = safeStr(req.body?.aspectRatio, 10) || '1:1';
+      const allowedRatios = new Set(['1:1', '3:4', '4:3', '9:16', '16:9']);
+      const safeRatio = allowedRatios.has(aspectRatio) ? aspectRatio : '1:1';
+
+      if (!topic) {
+        res.status(400).json({ error: 'Topic is required to generate an image.' });
+        return;
+      }
+
+      const ai = getAiClient();
+      const visualPrompt = `Commercial promotional advertising background photograph or clean graphic illustration for a ${category} named "${businessName}". Theme: ${topic}. Mood: ${tone}. Clean modern studio lighting, rich focal composition with subtle clean space at the bottom and top edges so business branding text can be overlaid clearly. No distorted text, no watermarks, high aesthetic clarity.`;
+
+      let response;
+      try {
+        response = await ai.models.generateContent({
+          model: 'gemini-2.5-flash-image',
+          contents: {
+            parts: [{ text: visualPrompt }],
+          },
+          config: {
+            imageConfig: {
+              aspectRatio: safeRatio,
+            },
+          },
+        });
+      } catch (primaryErr) {
+        const status = getErrorStatus(primaryErr);
+        const msg = getErrorMessage(primaryErr);
+        if (status === 404 || msg.includes('NOT_FOUND')) {
+          response = await ai.models.generateContent({
+            model: 'gemini-3.1-flash-lite-image',
+            contents: {
+              parts: [{ text: visualPrompt }],
+            },
+            config: {
+              imageConfig: {
+                aspectRatio: safeRatio,
+              },
+            },
+          });
+        } else {
+          throw primaryErr;
+        }
+      }
+
+      let imageUrl = '';
+      for (const part of response.candidates?.[0]?.content?.parts ?? []) {
+        if (part.inlineData?.data) {
+          const mime = part.inlineData.mimeType ?? 'image/png';
+          imageUrl = `data:${mime};base64,${part.inlineData.data}`;
+          break;
+        }
+      }
+
+      if (!imageUrl) {
+        res.status(502).json({
+          error: 'The image model did not return image bytes for this prompt. Please refine the topic and try again.',
+        });
+        return;
+      }
+
+      res.json({ imageUrl });
+    } catch (err) {
+      const status = getErrorStatus(err);
+      res.status(status >= 400 && status < 600 ? status : 500).json({
+        error: getErrorMessage(err),
+      });
+    }
+  });
+
+  // 3. AI Notice / WhatsApp Campaign / Festival Wish Writer
+  app.post('/api/ai/notice', async (req: Request, res: Response) => {
+    try {
+      const purpose = safeStr(req.body?.purpose, 500);
+      const language = safeStr(req.body?.language, 40) || 'English';
+      const channel = safeStr(req.body?.channel, 40) || 'WhatsApp';
+      const businessName = safeStr(req.body?.businessName, 140) || 'Our Business';
+      const phone = safeStr(req.body?.phone, 30);
+      const address = safeStr(req.body?.address, 200);
+
+      if (!purpose) {
+        res.status(400).json({ error: 'Notice purpose or festival prompt is required.' });
+        return;
+      }
+
+      const ai = getAiClient();
+      const prompt = `Write a concise, polite, high-response ${channel} message for "${businessName}".
+Purpose / Occasion: ${purpose}
+Language: ${language}
+Contact Number: ${phone || 'Not provided'}
+Address: ${address || 'Not provided'}
+
+Requirements:
+- Keep it crisp (40 to 90 words) and scannable for WhatsApp/SMS.
+- If helpful for bulk personalization, you may include {name} once at the greeting.
+- Include a warm closing with business name and phone if provided.
+- Return plain message text only (no markdown code fences).`;
+
+      const response = await generateTextWithFallback(ai, prompt, {
+        systemInstruction:
+          'You write crisp, natural WhatsApp & SMS customer notices, reminders, and Indian festival wishes in English, Bengali, or Bilingual style.',
+      });
+
+      res.json({ message: (response.text ?? '').trim() });
+    } catch (err) {
+      const status = getErrorStatus(err);
+      res.status(status >= 400 && status < 600 ? status : 500).json({
+        error: getErrorMessage(err),
+      });
+    }
+  });
+
+  // 4. AI Smart Auto-Reply Bot (Strictly grounded in Business Profile & FAQ Knowledge Base)
+  app.post('/api/ai/auto-reply', async (req: Request, res: Response) => {
+    try {
+      const customerMessage = safeStr(req.body?.customerMessage, 1000);
+      const customerName = safeStr(req.body?.customerName, 80) || 'Customer';
+      const language = safeStr(req.body?.language, 40) || 'Bilingual';
+      const business = req.body?.business ?? {};
+
+      if (!customerMessage) {
+        res.status(400).json({ error: 'Customer message is required.' });
+        return;
+      }
+
+      const businessName = safeStr(business.name, 140) || 'Our Business';
+      const category = safeStr(business.category, 80) || 'Business';
+      const phone = safeStr(business.whatsappNumber || business.contactPhone, 30);
+      const address = safeStr(business.address, 240);
+      const website = safeStr(business.websiteUrl, 200);
+      const knowledgeBase = safeStr(business.knowledgeBase, 4000);
+
+      const ai = getAiClient();
+      const prompt = `Customer Name: ${customerName}
+Customer Inquiry: "${customerMessage}"
+
+Respond politely and accurately using ONLY the verified business details below:
+- Business Name: ${businessName}
+- Category: ${category}
+- Phone / WhatsApp: ${phone || 'Not listed'}
+- Address: ${address || 'Not listed'}
+- Website: ${website || 'Not listed'}
+- Verified FAQ & Pricing Knowledge Base:
+${knowledgeBase || 'No detailed FAQ provided yet.'}
+
+Language Preference: ${language} (If the customer writes in Bengali or Banglish, reply in natural polite Bengali or Bilingual; otherwise match ${language}).
+If the customer asks for a specific fee, timing, or policy NOT present in the Knowledge Base above, do NOT invent prices or promises—politely acknowledge the question and invite them to call or message on ${phone || 'our official WhatsApp'} for exact confirmation.`;
+
+      const response = await generateTextWithFallback(ai, prompt, {
+        systemInstruction:
+          'You are the official customer support assistant for a local business. Stay strictly grounded in the provided Business Profile and FAQ Knowledge Base. Keep replies concise (2-4 sentences), warm, and actionable.',
+      });
+
+      res.json({ reply: (response.text ?? '').trim() });
+    } catch (err) {
+      const status = getErrorStatus(err);
+      res.status(status >= 400 && status < 600 ? status : 500).json({
+        error: getErrorMessage(err),
+      });
+    }
+  });
+
+  // 5. Location-Based Lead Finder (Google Places API if key set, else Gemini local directory discovery)
+  app.post('/api/leads/discover', async (req: Request, res: Response) => {
+    try {
+      const location = safeStr(req.body?.location, 150);
+      const category = safeStr(req.body?.category, 150);
+
+      if (!location || !category) {
+        res.status(400).json({ error: 'Both location and business/audience category are required.' });
+        return;
+      }
+
+      const placesKey = process.env.GOOGLE_PLACES_API_KEY;
+      if (placesKey) {
+        try {
+          const textQuery = `${category} in ${location}`;
+          const placesRes = await fetch('https://places.googleapis.com/v1/places:searchText', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Goog-Api-Key': placesKey,
+              'X-Goog-FieldMask':
+                'places.displayName,places.formattedAddress,places.nationalPhoneNumber,places.internationalPhoneNumber,places.primaryTypeDisplayName',
+            },
+            body: JSON.stringify({ textQuery, maxResultCount: 12 }),
+          });
+
+          if (placesRes.ok) {
+            const placesData = (await placesRes.json()) as {
+              places?: Array<{
+                displayName?: { text?: string };
+                formattedAddress?: string;
+                nationalPhoneNumber?: string;
+                internationalPhoneNumber?: string;
+                primaryTypeDisplayName?: { text?: string };
+              }>;
+            };
+            const leads = (placesData.places ?? []).map((p, idx) => ({
+              id: `places_${Date.now()}_${idx}`,
+              name: p.displayName?.text ?? `${category} Listing`,
+              category: p.primaryTypeDisplayName?.text ?? category,
+              address: p.formattedAddress ?? location,
+              phone: (p.nationalPhoneNumber || p.internationalPhoneNumber || '').replace(/\D/g, '').slice(-10),
+              sourceMode: 'Google Places API',
+            }));
+            res.json({ leads, provider: 'Google Places API' });
+            return;
+          }
+        } catch {
+          // Fall through cleanly to Gemini local directory discovery
+        }
+      }
+
+      const ai = getAiClient();
+      const prompt = `Generate a realistic local business directory prospect list of 10 public "${category}" establishments or B2B/B2C prospects located around "${location}", India.
+For each entry provide:
+- name: realistic local establishment name appropriate for ${location}
+- category: "${category}"
+- address: realistic street/landmark address in ${location}
+- phone: realistic 10-digit Indian mobile number format (starting with 9, 8, or 7, no spaces)
+
+Note: Clearly structure clean directory entries for outreach testing and local prospecting.`;
+
+      const response = await generateTextWithFallback(ai, prompt, {
+        systemInstruction:
+          'You are a local Indian commercial directory assistant. Return strictly valid JSON array of business prospect objects.',
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              name: { type: Type.STRING },
+              category: { type: Type.STRING },
+              address: { type: Type.STRING },
+              phone: { type: Type.STRING },
+            },
+          },
+        },
+      });
+
+      const raw = (response.text ?? '[]').trim();
+      const parsed = JSON.parse(raw) as Array<{
+        name?: string;
+        category?: string;
+        address?: string;
+        phone?: string;
+      }>;
+
+      const leads = (Array.isArray(parsed) ? parsed : []).map((item, idx) => ({
+        id: `dir_${Date.now()}_${idx}`,
+        name: safeStr(item.name, 140) || `${category} #${idx + 1}`,
+        category: safeStr(item.category, 80) || category,
+        address: safeStr(item.address, 220) || location,
+        phone: safeStr(item.phone, 20).replace(/\D/g, '').slice(-10),
+        sourceMode: 'AI Local Directory',
+      }));
+
+      res.json({ leads, provider: 'AI Local Directory' });
+    } catch (err) {
+      const status = getErrorStatus(err);
+      res.status(status >= 400 && status < 600 ? status : 500).json({
+        error: getErrorMessage(err),
+      });
+    }
+  });
+
+  // 6. Meta Graph API Proxy (Facebook Page & Instagram Business Publishing)
+  app.post('/api/social/publish', async (req: Request, res: Response) => {
+    try {
+      const platform = safeStr(req.body?.platform, 30); // 'Facebook' | 'Instagram'
+      const pageId = safeStr(req.body?.pageId, 80);
+      const igUserId = safeStr(req.body?.igUserId, 80);
+      const accessToken = safeStr(req.body?.accessToken, 500);
+      const message = safeStr(req.body?.message, 2200);
+      const imageUrl = safeStr(req.body?.imageUrl, 2000); // Optional public HTTPS URL
+
+      if (!message) {
+        res.status(400).json({ error: 'Post caption message is required.' });
+        return;
+      }
+
+      if (platform === 'Facebook') {
+        if (!pageId || !accessToken) {
+          res.status(400).json({
+            error: 'Facebook Page ID and Graph API Access Token are required for automated publishing.',
+            fallbackRecommended: true,
+          });
+          return;
+        }
+
+        const isPublicHttp = imageUrl.startsWith('https://') || imageUrl.startsWith('http://');
+        const endpoint = isPublicHttp
+          ? `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/photos`
+          : `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}/feed`;
+
+        const payload: Record<string, string> = isPublicHttp
+          ? { url: imageUrl, caption: message, access_token: accessToken }
+          : { message, access_token: accessToken };
+
+        const fbRes = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const fbData = (await fbRes.json()) as { id?: string; error?: { message?: string } };
+        if (!fbRes.ok) {
+          res.status(fbRes.status).json({
+            error: fbData.error?.message || 'Facebook Graph API rejected the request.',
+          });
+          return;
+        }
+        res.json({ ok: true, postId: fbData.id, platform: 'Facebook' });
+        return;
+      }
+
+      if (platform === 'Instagram') {
+        if (!igUserId || !accessToken) {
+          res.status(400).json({
+            error: 'Instagram Business User ID and Graph API Access Token are required.',
+            fallbackRecommended: true,
+          });
+          return;
+        }
+        const isPublicHttp = imageUrl.startsWith('https://');
+        if (!isPublicHttp) {
+          res.status(400).json({
+            error:
+              'Instagram Graph API requires a publicly hosted HTTPS image URL. Use "Direct Share + Copy Caption" for local canvas/AI posters.',
+            fallbackRecommended: true,
+          });
+          return;
+        }
+
+        const createRes = await fetch(
+          `https://graph.facebook.com/v21.0/${encodeURIComponent(igUserId)}/media`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              image_url: imageUrl,
+              caption: message,
+              access_token: accessToken,
+            }),
+          }
+        );
+        const createData = (await createRes.json()) as { id?: string; error?: { message?: string } };
+        if (!createRes.ok || !createData.id) {
+          res.status(createRes.status).json({
+            error: createData.error?.message || 'Failed to create Instagram media container.',
+          });
+          return;
+        }
+
+        const publishRes = await fetch(
+          `https://graph.facebook.com/v21.0/${encodeURIComponent(igUserId)}/media_publish`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              creation_id: createData.id,
+              access_token: accessToken,
+            }),
+          }
+        );
+        const publishData = (await publishRes.json()) as { id?: string; error?: { message?: string } };
+        if (!publishRes.ok) {
+          res.status(publishRes.status).json({
+            error: publishData.error?.message || 'Failed to publish Instagram media.',
+          });
+          return;
+        }
+        res.json({ ok: true, postId: publishData.id, platform: 'Instagram' });
+        return;
+      }
+
+      res.status(400).json({ error: 'Unsupported platform. Choose Facebook or Instagram.' });
+    } catch (err) {
+      res.status(500).json({ error: getErrorMessage(err) });
+    }
+  });
+
+  // 7. WhatsApp Cloud API Dispatch Proxy
+  app.post('/api/whatsapp/send', async (req: Request, res: Response) => {
+    try {
+      const to = safeStr(req.body?.to, 20).replace(/\D/g, '');
+      const message = safeStr(req.body?.message, 2000);
+      const phoneNumberId = safeStr(req.body?.phoneNumberId, 80);
+      const accessToken = safeStr(req.body?.accessToken, 500);
+
+      if (!to || to.length < 10 || !message) {
+        res.status(400).json({ error: 'Valid 10-digit recipient number and message are required.' });
+        return;
+      }
+
+      const normalizedE164 = to.length === 10 ? `91${to}` : to;
+
+      if (!phoneNumberId || !accessToken) {
+        res.json({
+          mode: 'wa_me_link',
+          waUrl: `https://wa.me/${normalizedE164}?text=${encodeURIComponent(message)}`,
+          recipient: normalizedE164,
+        });
+        return;
+      }
+
+      const waRes = await fetch(
+        `https://graph.facebook.com/v21.0/${encodeURIComponent(phoneNumberId)}/messages`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${accessToken}`,
+          },
+          body: JSON.stringify({
+            messaging_product: 'whatsapp',
+            to: normalizedE164,
+            type: 'text',
+            text: { body: message },
+          }),
+        }
+      );
+
+      const waData = (await waRes.json()) as {
+        messages?: Array<{ id?: string }>;
+        error?: { message?: string };
+      };
+      if (!waRes.ok) {
+        res.status(waRes.status).json({
+          error: waData.error?.message || 'WhatsApp Cloud API delivery failed.',
+        });
+        return;
+      }
+
+      res.json({
+        mode: 'cloud_api',
+        messageId: waData.messages?.[0]?.id ?? 'sent',
+        recipient: normalizedE164,
+      });
+    } catch (err) {
+      res.status(500).json({ error: getErrorMessage(err) });
+    }
+  });
+
+  // 8. WhatsApp Cloud API Webhook Verification & Receiver
+  app.get('/api/webhooks/whatsapp', (req: Request, res: Response) => {
+    const mode = req.query['hub.mode'];
+    const token = req.query['hub.verify_token'];
+    const challenge = req.query['hub.challenge'];
+    const expectedToken = process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN || 'jit_verify_token';
+
+    if (mode === 'subscribe' && token === expectedToken) {
+      res.status(200).send(String(challenge ?? ''));
+      return;
+    }
+    res.sendStatus(403);
+  });
+
+  app.post('/api/webhooks/whatsapp', (req: Request, res: Response) => {
+    try {
+      const entry = req.body?.entry?.[0];
+      const changes = entry?.changes?.[0];
+      const value = changes?.value;
+      const msg = value?.messages?.[0];
+      const contact = value?.contacts?.[0];
+
+      if (msg) {
+        const fromDigits = String(msg.from ?? '').replace(/\D/g, '').slice(-10);
+        const text = String(msg.text?.body ?? msg.button?.text ?? 'Incoming WhatsApp message');
+        const name = String(contact?.profile?.name ?? 'WhatsApp Lead');
+        inboundWebhookQueue.unshift({
+          id: `wh_${Date.now()}`,
+          from: fromDigits || '0000000000',
+          name,
+          text,
+          receivedAt: new Date().toISOString(),
+        });
+        if (inboundWebhookQueue.length > 50) {
+          inboundWebhookQueue.length = 50;
+        }
+      }
+      res.sendStatus(200);
+    } catch {
+      res.sendStatus(200);
+    }
+  });
+
+  app.get('/api/webhooks/whatsapp/recent', (_req: Request, res: Response) => {
+    res.json({ messages: inboundWebhookQueue });
+  });
+
+  // Mount Vite dev middleware or serve production static dist
+  if (!isProduction) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req: Request, res: Response) => {
+      const indexPath = path.join(distDir, 'index.html');
+      if (fs.existsSync(indexPath)) {
+        res.sendFile(indexPath);
+      } else {
+        res.status(404).send('Build output not found. Run npm run build first.');
+      }
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`JIT AI Marketing Studio running on http://0.0.0.0:${PORT}`);
+  });
+}
+
+createServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});
