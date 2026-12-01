@@ -15,6 +15,7 @@ import type {
   VideoMusicMood,
 } from '../types';
 import { startSynthAudio, type SynthSessionHandle } from '../services/synthAudioService';
+import { JIT_DEFAULT_LOGO_URL } from '../services/storageService';
 
 interface PromoVideoCanvasProps {
   business: BusinessProfile;
@@ -67,14 +68,13 @@ export function PromoVideoCanvas({
 
   useEffect(() => {
     logoImageRef.current = null;
-    if (business.logoDataUrl) {
-      const img = new Image();
-      img.crossOrigin = 'anonymous';
-      img.onload = () => {
-        logoImageRef.current = img;
-      };
-      img.src = business.logoDataUrl;
-    }
+    const logoSrc = business.logoDataUrl || JIT_DEFAULT_LOGO_URL;
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      logoImageRef.current = img;
+    };
+    img.src = logoSrc;
   }, [business.logoDataUrl]);
 
   useEffect(() => {

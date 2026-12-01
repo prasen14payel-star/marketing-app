@@ -8,7 +8,6 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  Layers,
   LogOut,
   MapPin,
   Megaphone,
@@ -34,6 +33,7 @@ import type {
 import { apiService } from './services/apiService';
 import {
   getSampleBusinessTemplate,
+  JIT_DEFAULT_LOGO_URL,
   storageService,
 } from './services/storageService';
 import { AuthScreen } from './components/AuthScreen';
@@ -437,8 +437,12 @@ export default function App() {
               className="flex items-center gap-2.5 text-left min-w-0 focus:outline-none"
               title="JIT AI Marketing Studio"
             >
-              <div className="h-9 w-9 rounded-lg bg-blue-700 text-white flex items-center justify-center shrink-0">
-                <Layers className="h-5 w-5" />
+              <div className="h-9 w-9 rounded-lg bg-white border border-slate-200 flex items-center justify-center shrink-0 overflow-hidden p-0.5">
+                <img
+                  src={JIT_DEFAULT_LOGO_URL}
+                  alt="JIT Official Logo"
+                  className="h-full w-full object-contain"
+                />
               </div>
               {!sidebarCollapsed && (
                 <span className="font-display text-sm font-bold tracking-tight text-slate-900 truncate">
@@ -526,8 +530,12 @@ export default function App() {
                   onClick={handleLogoClick}
                   className="flex items-center gap-2.5"
                 >
-                  <div className="h-8 w-8 rounded-lg bg-blue-700 text-white flex items-center justify-center">
-                    <Layers className="h-4 w-4" />
+                  <div className="h-8 w-8 rounded-lg bg-white border border-slate-200 flex items-center justify-center overflow-hidden p-0.5">
+                    <img
+                      src={JIT_DEFAULT_LOGO_URL}
+                      alt="JIT Official Logo"
+                      className="h-full w-full object-contain"
+                    />
                   </div>
                   <span className="font-display text-sm font-bold text-slate-900">
                     JIT AI Studio
@@ -602,10 +610,14 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleLogoClick}
-                className="lg:hidden h-8 w-8 rounded-lg bg-blue-700 text-white flex items-center justify-center shrink-0"
+                className="lg:hidden h-8 w-8 rounded-lg bg-white border border-slate-200 flex items-center justify-center shrink-0 overflow-hidden p-0.5"
                 aria-label="JIT AI Studio"
               >
-                <Layers className="h-4 w-4" />
+                <img
+                  src={JIT_DEFAULT_LOGO_URL}
+                  alt="JIT Official Logo"
+                  className="h-full w-full object-contain"
+                />
               </button>
 
               {/* Business Switcher */}

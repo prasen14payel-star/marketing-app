@@ -138,6 +138,111 @@ Return ONLY a raw JSON array (no markdown fences, no extra text) of 12 objects, 
     return { leads, provider: 'Google Search (Gemini 2.5)' };
   },
 
+  async discoverFacebookAudience(params: {
+    location: string;
+    radius: string;
+    interest: string;
+    behavior: string;
+    ageGroup: string;
+    accountType: string;
+    excludeNames?: string[];
+  }) {
+    const ai = getBrowserAiClient();
+    const excludeNames = (params.excludeNames ?? []).filter(Boolean).slice(-80);
+    const excludeNameSet = new Set(
+      excludeNames.map((n) => n.toLowerCase().replace(/[^a-z0-9]/g, ''))
+    );
+
+    const exclusionClause =
+      excludeNames.length > 0
+        ? `\nDO NOT repeat any of these previously shown accounts:\n- ${excludeNames.join('\n- ')}\n`
+        : '';
+
+    const prompt = `Use Google Search to find 12 real public Facebook Pages, business accounts, or community profiles in "${params.location}" (${params.radius}) strictly matching:
+- Interest: "${params.interest}"
+- Behavior: "${params.behavior}"
+- Age Group: "${params.ageGroup}"
+- Account Type: "${params.accountType}"${exclusionClause}
+Return ONLY a raw JSON array of 12 objects with name, handle, accountType, location, intentSummary, profileUrl.`;
+
+    const response = await generateClientTextWithFallback(ai, prompt, {
+      tools: [{ googleSearch: {} }],
+      systemInstruction:
+        'You are a precision Facebook audience researcher for India. Return strictly a raw JSON array of objects.',
+    });
+
+    const rawText = (response.text ?? '[]').trim();
+    const stripped = rawText
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/```\s*$/i, '')
+      .trim();
+    const arrayMatch = stripped.match(/\[[\s\S]*\]/);
+    const parsed = JSON.parse(arrayMatch ? arrayMatch[0] : stripped) as Array<{
+      name?: string;
+      handle?: string;
+      accountType?: string;
+      location?: string;
+      intentSummary?: string;
+      profileUrl?: string;
+    }>;
+
+    const batchSeen = new Set(excludeNameSet);
+    const leads = (Array.isArray(parsed) ? parsed : [])
+      .map((item, idx) => {
+        const cleanName = String(item.name ?? '').trim();
+        const rawHandle = String(item.handle ?? '').trim();
+        const cleanHandle = rawHandle
+          ? rawHandle.startsWith('@')
+            ? rawHandle
+            : `@${rawHandle}`
+          : `@${cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '.')}`;
+        const rawUrl = String(item.profileUrl ?? '').trim();
+        const safeUrl =
+          rawUrl.startsWith('https://www.facebook.com/') ||
+          rawUrl.startsWith('https://facebook.com/')
+            ? rawUrl
+            : `https://www.facebook.com/search/top?q=${encodeURIComponent(`${cleanName} ${params.location}`)}`;
+
+        return {
+          id: `fb_client_${Date.now()}_${idx}`,
+          name: cleanName,
+          handle: cleanHandle,
+          accountType:
+            params.accountType === 'Public Profiles'
+              ? ('Public Profile' as const)
+              : params.accountType === 'Business Pages'
+              ? ('Business Page' as const)
+              : params.accountType === 'Group Contributors'
+              ? ('Group Contributor' as const)
+              : item.accountType === 'Public Profile' ||
+                item.accountType === 'Business Page' ||
+                item.accountType === 'Group Contributor'
+              ? item.accountType
+              : ('Business Page' as const),
+          location: String(item.location ?? params.location).trim(),
+          radius: params.radius,
+          interest: params.interest,
+          behavior: params.behavior,
+          ageGroup: params.ageGroup,
+          intentSummary:
+            String(item.intentSummary ?? '').trim() ||
+            `Matches ${params.interest} (${params.behavior})`,
+          profileUrl: safeUrl,
+          sourceMode: 'Facebook + Google Search (Gemini)',
+        };
+      })
+      .filter((item) => {
+        if (!item.name) return false;
+        const nk = item.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+        if (!nk || batchSeen.has(nk)) return false;
+        batchSeen.add(nk);
+        return true;
+      })
+      .slice(0, 12);
+
+    return { leads, provider: 'Facebook + Google Search (Gemini)' };
+  },
+
   async generateCaptions(params: {
     topic: string;
     language: ContentLanguage;

@@ -502,6 +502,142 @@ Return ONLY a raw JSON array (no markdown fences, no commentary) of 12 objects, 
     }
   });
 
+  // 5b. Facebook Targeted Audience & Account Finder (Google Search Grounding)
+  app.post('/api/leads/facebook-audience', async (req: Request, res: Response) => {
+    try {
+      const location = safeStr(req.body?.location, 150);
+      const radius = safeStr(req.body?.radius, 50) || 'Within 10 km';
+      const interest = safeStr(req.body?.interest, 150);
+      const behavior = safeStr(req.body?.behavior, 120) || 'Actively Looking for Courses';
+      const ageGroup = safeStr(req.body?.ageGroup, 80) || 'All Ages';
+      const accountType = safeStr(req.body?.accountType, 60) || 'All Account Types';
+      const rawExcludeNames = Array.isArray(req.body?.excludeNames) ? req.body.excludeNames : [];
+
+      const excludeNames = rawExcludeNames
+        .filter((x: unknown): x is string => typeof x === 'string' && x.trim().length > 0)
+        .map((x: string) => x.trim())
+        .slice(-80);
+      const excludeNameSet = new Set(
+        excludeNames.map((n: string) => n.toLowerCase().replace(/[^a-z0-9]/g, ''))
+      );
+
+      if (!location || !interest) {
+        res.status(400).json({ error: 'Location and target interest are required.' });
+        return;
+      }
+
+      const ai = getAiClient();
+      const exclusionClause =
+        excludeNames.length > 0
+          ? `\nDO NOT repeat any of these previously shown profiles/pages:\n- ${excludeNames.join('\n- ')}\n`
+          : '';
+
+      const prompt = `Use Google Search to find 12 real public Facebook Pages, local business accounts, or community groups/profiles located in "${location}" (${radius}) that strictly match ALL of the following audience targeting criteria:
+- Interest & Intent: "${interest}"
+- Behavior & Activity: "${behavior}"
+- Age Group / Segment: "${ageGroup}"
+- Account Type Filter: "${accountType}"${exclusionClause}
+Return ONLY a raw JSON array (no markdown fences) of 12 objects with keys:
+- "name": exact public Facebook Page / group / community profile name
+- "handle": "@handle_slug"
+- "accountType": "Business Page" | "Public Profile" | "Group Contributor"
+- "location": specific area/landmark inside ${location}
+- "intentSummary": 1 short sentence describing why they match "${interest}" & "${behavior}"
+- "profileUrl": real facebook.com URL if found, else "https://www.facebook.com/search/top?q=" + URL-encoded name & location`;
+
+      const response = await Promise.race([
+        generateTextWithFallback(ai, prompt, {
+          tools: [{ googleSearch: {} }],
+          systemInstruction:
+            'You are a precision Meta/Facebook audience researcher for Indian local marketing. Return strictly a raw JSON array of public Facebook pages/accounts matching every specified targeting filter.',
+        }),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('Facebook audience search timeout')), 4500)
+        ),
+      ]);
+
+      const rawText = (response.text ?? '[]').trim();
+      const stripped = rawText
+        .replace(/^```(?:json)?\s*/i, '')
+        .replace(/```\s*$/i, '')
+        .trim();
+      const arrayMatch = stripped.match(/\[[\s\S]*\]/);
+      const jsonStr = arrayMatch ? arrayMatch[0] : stripped;
+      const parsed = JSON.parse(jsonStr) as Array<{
+        name?: string;
+        handle?: string;
+        accountType?: string;
+        location?: string;
+        intentSummary?: string;
+        profileUrl?: string;
+      }>;
+
+      const batchSeen = new Set(excludeNameSet);
+      const leads = (Array.isArray(parsed) ? parsed : [])
+        .map((item, idx) => {
+          const cleanName = safeStr(item.name, 140);
+          const normAccountType =
+            accountType === 'Public Profiles'
+              ? 'Public Profile'
+              : accountType === 'Business Pages'
+              ? 'Business Page'
+              : accountType === 'Group Contributors'
+              ? 'Group Contributor'
+              : item.accountType === 'Public Profile' ||
+                item.accountType === 'Business Page' ||
+                item.accountType === 'Group Contributor'
+              ? item.accountType
+              : 'Business Page';
+
+          const rawHandle = safeStr(item.handle, 80);
+          const cleanHandle = rawHandle
+            ? rawHandle.startsWith('@')
+              ? rawHandle
+              : `@${rawHandle}`
+            : `@${cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '.')}`;
+
+          const rawUrl = safeStr(item.profileUrl, 300);
+          const safeUrl =
+            rawUrl.startsWith('https://www.facebook.com/') ||
+            rawUrl.startsWith('https://facebook.com/')
+              ? rawUrl
+              : `https://www.facebook.com/search/top?q=${encodeURIComponent(`${cleanName} ${location}`)}`;
+
+          return {
+            id: `fb_gsearch_${Date.now()}_${idx}`,
+            name: cleanName,
+            handle: cleanHandle,
+            accountType: normAccountType as 'Public Profile' | 'Business Page' | 'Group Contributor',
+            location: safeStr(item.location, 140) || location,
+            radius,
+            interest,
+            behavior,
+            ageGroup,
+            intentSummary:
+              safeStr(item.intentSummary, 200) ||
+              `Matches ${interest} (${behavior}) in ${location}`,
+            profileUrl: safeUrl,
+            sourceMode: 'Facebook + Google Search (Gemini)',
+          };
+        })
+        .filter((item) => {
+          if (!item.name) return false;
+          const nk = item.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+          if (!nk || batchSeen.has(nk)) return false;
+          batchSeen.add(nk);
+          return true;
+        })
+        .slice(0, 12);
+
+      res.json({ leads, provider: 'Facebook + Google Search (Gemini)' });
+    } catch (err) {
+      const status = getErrorStatus(err);
+      res.status(status >= 400 && status < 600 ? status : 500).json({
+        error: getErrorMessage(err),
+      });
+    }
+  });
+
   // 6. Meta Graph API Proxy (Facebook Page & Instagram Business Publishing)
   app.post('/api/social/publish', async (req: Request, res: Response) => {
     try {

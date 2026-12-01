@@ -3,6 +3,7 @@ import { CheckCircle2, Globe, MapPin, MessageCircle, Phone } from 'lucide-react'
 import type { BusinessProfile, LeadRecord } from '../types';
 import {
   isValid10DigitMobile,
+  JIT_DEFAULT_LOGO_URL,
   normalizeIndianMobile,
   storageService,
 } from '../services/storageService';
@@ -74,17 +75,11 @@ export function DigitalCardView({
         style={{ backgroundColor: business.brandColor || '#1d4ed8' }}
       >
         <div className="flex items-center gap-4">
-          {business.logoDataUrl ? (
-            <img
-              src={business.logoDataUrl}
-              alt={`${business.name} logo`}
-              className="h-14 w-14 rounded-xl bg-white object-contain p-1.5 shrink-0"
-            />
-          ) : (
-            <div className="h-14 w-14 rounded-xl bg-white/15 flex items-center justify-center font-display text-xl font-bold shrink-0">
-              {business.name.slice(0, 2).toUpperCase()}
-            </div>
-          )}
+          <img
+            src={business.logoDataUrl || JIT_DEFAULT_LOGO_URL}
+            alt={`${business.name} logo`}
+            className="h-14 w-14 rounded-xl bg-white object-contain p-1 shrink-0"
+          />
           <div className="min-w-0">
             <p className="text-xs text-white/80">{business.category}</p>
             <h3 className="font-display text-lg font-bold truncate">{business.name}</h3>

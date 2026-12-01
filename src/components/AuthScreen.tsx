@@ -3,7 +3,6 @@ import {
   ArrowRight,
   Film,
   Image as ImageIcon,
-  Layers,
   ShieldAlert,
   Smartphone,
   Sparkles,
@@ -11,6 +10,7 @@ import {
 import {
   DEMO_MOBILE,
   isValid10DigitMobile,
+  JIT_DEFAULT_LOGO_URL,
   normalizeIndianMobile,
 } from '../services/storageService';
 import { PRESET_BACKDROPS } from '../services/festivalData';
@@ -60,6 +60,7 @@ export function AuthScreen({
       address: demoAddress.trim() || 'Barasat, Kolkata - 700124',
       websiteUrl: demoEnhancements.websiteHandle.trim() || 'jitcomputer.ct.ws',
       knowledgeBase: '',
+      logoDataUrl: JIT_DEFAULT_LOGO_URL,
       brandColor: '#1d4ed8',
       createdAt: '',
       updatedAt: '',
@@ -89,8 +90,12 @@ export function AuthScreen({
           className="flex items-center gap-2.5 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 rounded-lg"
           title="JIT AI Marketing Studio"
         >
-          <div className="h-9 w-9 rounded-lg bg-blue-700 text-white flex items-center justify-center shrink-0">
-            <Layers className="h-5 w-5" />
+          <div className="h-10 w-10 rounded-lg bg-white border border-slate-200 flex items-center justify-center shrink-0 overflow-hidden p-0.5">
+            <img
+              src={JIT_DEFAULT_LOGO_URL}
+              alt="JIT Official Logo"
+              className="h-full w-full object-contain"
+            />
           </div>
           <span className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap">
             JIT AI Marketing Studio

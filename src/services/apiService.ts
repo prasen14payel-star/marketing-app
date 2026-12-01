@@ -6,6 +6,13 @@ import type {
 } from '../types';
 import { clientGeminiFallback } from './clientGeminiFallback';
 import { generateSmartLocalLeads } from './localDirectoryGenerator';
+import {
+  generateTargetedFacebookAudience,
+  type FacebookAccountTypeOption,
+  type FacebookAgeGroupOption,
+  type FacebookAudienceLead,
+  type FacebookBehaviorOption,
+} from './facebookAudienceGenerator';
 
 class EndpointBypassedError extends Error {
   constructor(message: string) {
@@ -248,6 +255,80 @@ export const apiService = {
     return {
       leads: smartLeads,
       provider: 'Smart Local Directory (Dynamic)',
+    };
+  },
+
+  async discoverFacebookAudience(params: {
+    location: string;
+    radius: string;
+    interest: string;
+    behavior: FacebookBehaviorOption;
+    ageGroup: FacebookAgeGroupOption;
+    accountType: FacebookAccountTypeOption;
+    excludeNames?: string[];
+    excludeHandles?: string[];
+  }): Promise<{
+    leads: FacebookAudienceLead[];
+    provider: string;
+  }> {
+    const browserGeminiKey = import.meta.env.VITE_GEMINI_API_KEY;
+    const excludeNameSet = new Set(
+      (params.excludeNames ?? []).map((n) => n.toLowerCase().replace(/[^a-z0-9]/g, '')).filter(Boolean)
+    );
+    const filterUnseen = (list: FacebookAudienceLead[]) => {
+      const batch = new Set(excludeNameSet);
+      return list.filter((item) => {
+        const nk = item.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+        if (!nk || batch.has(nk)) return false;
+        batch.add(nk);
+        return true;
+      });
+    };
+
+    try {
+      const data = await postJson<{
+        leads?: FacebookAudienceLead[];
+        provider?: string;
+      }>('/api/leads/facebook-audience', params, 5000);
+      const safeLeads = filterUnseen(Array.isArray(data?.leads) ? data.leads : []);
+      if (safeLeads.length > 0) {
+        return {
+          leads: safeLeads,
+          provider: data?.provider || 'Facebook + Google Search (Gemini)',
+        };
+      }
+    } catch {
+      // Fall through cleanly to optional browser Gemini or strict targeted audience engine
+    }
+
+    if (typeof browserGeminiKey === 'string' && browserGeminiKey.trim().length > 0) {
+      try {
+        const timeoutPromise = new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('Facebook Gemini timeout')), 5000)
+        );
+        const clientRes = await Promise.race([
+          clientGeminiFallback.discoverFacebookAudience(params),
+          timeoutPromise,
+        ]);
+        const safeClient = filterUnseen(Array.isArray(clientRes?.leads) ? clientRes.leads : []);
+        if (safeClient.length > 0) {
+          return {
+            leads: safeClient,
+            provider: clientRes.provider || 'Facebook + Google Search (Gemini)',
+          };
+        }
+      } catch {
+        // Fall through cleanly
+      }
+    }
+
+    const targetedLeads = generateTargetedFacebookAudience({
+      ...params,
+      count: 12,
+    });
+    return {
+      leads: targetedLeads,
+      provider: 'Precision Audience Filter Match',
     };
   },
 

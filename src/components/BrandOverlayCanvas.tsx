@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Download, Send, Sliders } from 'lucide-react';
 import type { BusinessProfile, CreativeEnhancements, CreativeFormatRatio } from '../types';
 import { PRESET_BACKDROPS } from '../services/festivalData';
+import { JIT_DEFAULT_LOGO_URL } from '../services/storageService';
 
 export type OverlayLayout = 'bottom-bar' | 'top-bottom' | 'floating-card' | 'corner-badge';
 
@@ -199,7 +200,7 @@ export function BrandOverlayCanvas({
       if (!ctx || cancelled) return;
       const [bgImg, logoImg, featureImg] = await Promise.all([
         loadImg(imageUrl),
-        business.logoDataUrl ? loadImg(business.logoDataUrl) : Promise.resolve(null),
+        loadImg(business.logoDataUrl || JIT_DEFAULT_LOGO_URL),
         enhancements?.featureImageUrl
           ? loadImg(enhancements.featureImageUrl)
           : Promise.resolve(null),

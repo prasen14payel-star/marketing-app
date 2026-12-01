@@ -17,6 +17,7 @@ import type {
 
 export const ADMIN_MOBILE = '8017462677';
 export const DEMO_MOBILE = '8961260151';
+export const JIT_DEFAULT_LOGO_URL = '/assets/aistudio/image_4d1ee071.png';
 
 export const STORAGE_KEYS = {
   CURRENT_MOBILE: 'jit_studio_current_mobile',
@@ -122,6 +123,7 @@ export function getSampleBusinessTemplate(ownerMobile: string): BusinessProfile 
     whatsappNumber: '8961260151',
     address: 'Barasat, Kolkata - 700124, West Bengal',
     websiteUrl: 'https://jitcomputerbarasat.in',
+    logoDataUrl: JIT_DEFAULT_LOGO_URL,
     brandColor: '#1d4ed8',
     knowledgeBase: `Courses & Fees:
 - ADCA (1 Year Diploma): Rs. 600/month, includes MS Office, Tally Prime with GST, Photoshop, HTML/CSS & AI Tools.
