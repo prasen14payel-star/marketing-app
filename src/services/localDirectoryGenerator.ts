@@ -204,6 +204,149 @@ const QUALIFIER_WORDS = [
   'Select',
 ];
 
+const PERSON_FIRST_NAMES = [
+  'Soumya',
+  'Rittik',
+  'Ananya',
+  'Srijita',
+  'Subham',
+  'Poulomi',
+  'Argha',
+  'Debolina',
+  'Sayan',
+  'Tania',
+  'Rohan',
+  'Moumita',
+  'Aritra',
+  'Sneha',
+  'Koustav',
+  'Priyanka',
+  'Subhajit',
+  'Anirban',
+  'Suman',
+  'Debasis',
+  'Kaushik',
+  'Tapas',
+  'Nabanita',
+  'Madhumita',
+  'Tanmoy',
+  'Joydeep',
+  'Dipankar',
+  'Partha',
+];
+
+const PERSON_SURNAMES = [
+  'Chatterjee',
+  'Mukherjee',
+  'Banerjee',
+  'Das',
+  'Sarkar',
+  'Bhattacharya',
+  'Ghosh',
+  'Sen',
+  'Bose',
+  'Roy',
+  'Mondal',
+  'Dutta',
+  'Karmakar',
+  'Mitra',
+  'Chakraborty',
+  'Biswas',
+  'Haldar',
+  'Majumdar',
+  'Saha',
+  'Pramanik',
+];
+
+function getAudienceRoleLabels(category: string): string[] | null {
+  const c = category.toLowerCase();
+  if (c.includes('student')) {
+    return [
+      'B.Com Student',
+      'B.A. Student',
+      'B.Sc Student',
+      'Class 12 Student',
+      'BCA Aspirant',
+      'College Student',
+      'HS Candidate',
+      'Polytechnic Student',
+    ];
+  }
+  if (c.includes('teacher') || c.includes('professor') || c.includes('tutor')) {
+    return [
+      'Private Tutor',
+      'School Teacher',
+      'Subject Lecturer',
+      'Coaching Faculty',
+      'Commerce Tutor',
+      'Science Tutor',
+      'Home Tutor',
+      'Assistant Professor',
+    ];
+  }
+  if (c.includes('job seeker') || c.includes('fresher')) {
+    return [
+      'Graduate Fresher',
+      'Job Seeker',
+      'Banking Aspirant',
+      'SSC Candidate',
+      'Office Admin Applicant',
+      'Accounts Fresher',
+      'WBCS Aspirant',
+      'IT Fresher',
+    ];
+  }
+  if (c.includes('stock market') || c.includes('trader') || c.includes('investor')) {
+    return [
+      'Equity Trader',
+      'Swing Investor',
+      'Nifty Trader',
+      'Retail Investor',
+      'Options Learner',
+      'Share Market Trader',
+      'Portfolio Investor',
+      'Intraday Trader',
+    ];
+  }
+  if (c.includes('homemaker') || c.includes('housewife')) {
+    return [
+      'Homemaker',
+      'Home Entrepreneur',
+      'Part-Time Seller',
+      'Craft & Boutique Seller',
+      'Parent & Homemaker',
+      'Home Tuition Organizer',
+      'Online Reseller',
+      'Home Baker',
+    ];
+  }
+  if (c.includes('freelancer') || c.includes('content creator')) {
+    return [
+      'Freelance Designer',
+      'Content Creator',
+      'Video Editor',
+      'Social Media Freelancer',
+      'Digital Marketer',
+      'Web Developer',
+      'YouTube Creator',
+      'Canva & Reels Creator',
+    ];
+  }
+  if (c.includes('working professional') || c.includes('salaried')) {
+    return [
+      'Accounts Executive',
+      'Sales Executive',
+      'Bank Staff',
+      'Office Coordinator',
+      'HR Executive',
+      'IT Support Staff',
+      'Operations Manager',
+      'Corporate Executive',
+    ];
+  }
+  return null;
+}
+
 function getCategorySuffixes(category: string): string[] {
   const c = category.toLowerCase();
   if (c.includes('computer') || c.includes('training')) {
@@ -247,7 +390,56 @@ function getCategorySuffixes(category: string): string[] {
       'Foundation Institute',
     ];
   }
+  if (c.includes('businessman') || c.includes('shop owner')) {
+    return [
+      'Traders & Enterprises',
+      'General Merchants',
+      'Retail & Wholesale Store',
+      'Commercial Agencies',
+      'Supply & Distribution',
+      'Bazar Emporium',
+      'Store & Provisions',
+      'Trading Co.',
+      'Market Ventures',
+      'Variety Store',
+      'Business Solutions',
+      'Distributors Hub',
+    ];
+  }
+  if (c.includes('startup') || c.includes('small business') || c.includes('founder')) {
+    return [
+      'Ventures & Labs',
+      'Digital Services',
+      'Solutions Pvt Ltd',
+      'Creative Studio',
+      'Innovations Hub',
+      'D2C Brand Studio',
+      'Growth Agency',
+      'Tech & Media Works',
+      'StartUp Collective',
+      'Consultancy Group',
+      'Commerce Ventures',
+      'Enterprise Studio',
+    ];
+  }
+  if (c.includes('ngo') || c.includes('social organization')) {
+    return [
+      'Welfare Society',
+      'Seva Foundation',
+      'Youth Charitable Trust',
+      'Community Care NGO',
+      'Social Welfare Mission',
+      'Education & Health Trust',
+      'Gramin Vikash Sangha',
+      'Humanity Foundation',
+      'Skill & Women Welfare',
+      'Relief & Aid Society',
+      'Cultural Welfare Forum',
+      'Citizen Trust',
+    ];
+  }
   if (
+    c.includes('doctor') ||
     c.includes('clinic') ||
     c.includes('hospital') ||
     c.includes('diagnostic') ||
@@ -289,7 +481,13 @@ function getCategorySuffixes(category: string): string[] {
       'Treat Corner',
     ];
   }
-  if (c.includes('beauty') || c.includes('salon') || c.includes('gym') || c.includes('fitness')) {
+  if (
+    c.includes('beauty') ||
+    c.includes('salon') ||
+    c.includes('parlour') ||
+    c.includes('gym') ||
+    c.includes('fitness')
+  ) {
     return [
       'Makeover Studio',
       'Unisex Salon',
@@ -357,7 +555,7 @@ function getCategorySuffixes(category: string): string[] {
       'HomeTech Emporium',
     ];
   }
-  if (c.includes('cloth') || c.includes('garment')) {
+  if (c.includes('cloth') || c.includes('garment') || c.includes('fashion') || c.includes('boutique')) {
     return [
       'Vastralaya',
       'Garments Emporium',
@@ -439,7 +637,7 @@ function getCategorySuffixes(category: string): string[] {
   }
 
   // Dynamic clean suffixes for retail, supermarket, or any custom category
-  const cleanCat = category.replace(/\(.*?\)/g, '').split('&')[0].trim() || 'Business';
+  const cleanCat = category.replace(/\(.*?\)/g, '').split('/')[0].split('&')[0].trim() || 'Business';
   return [
     `${cleanCat} House`,
     `${cleanCat} Hub`,
@@ -533,6 +731,9 @@ export function generateSmartLocalLeads(
   const allPrefixes = shuffleWithEntropy([...BRAND_PREFIX_POOL_A, ...BRAND_PREFIX_POOL_B], rng);
   const suffixes = shuffleWithEntropy(getCategorySuffixes(cleanCategory), rng);
   const qualifiers = shuffleWithEntropy(QUALIFIER_WORDS, rng);
+  const roleLabels = getAudienceRoleLabels(cleanCategory);
+  const firstNames = shuffleWithEntropy(PERSON_FIRST_NAMES, rng);
+  const surnames = shuffleWithEntropy(PERSON_SURNAMES, rng);
 
   const mobilePrefixes = [
     '98',
@@ -560,21 +761,30 @@ export function generateSmartLocalLeads(
   while (results.length < count && attempts < maxAttempts) {
     attempts++;
 
-    const prefix = allPrefixes[Math.floor(rng() * allPrefixes.length)];
-    const suffix = suffixes[Math.floor(rng() * suffixes.length)];
-    const qualifier = rng() > 0.68 ? qualifiers[Math.floor(rng() * qualifiers.length)] : '';
     const street = streetPool[Math.floor(rng() * streetPool.length)];
     const streetShort = street.split(',')[0].trim();
 
-    // Mix naming patterns so every batch feels varied and authentic
-    const patternPick = rng();
     let candidateName = '';
-    if (patternPick < 0.55) {
-      candidateName = qualifier ? `${prefix} ${qualifier} ${suffix}` : `${prefix} ${suffix}`;
-    } else if (patternPick < 0.8) {
-      candidateName = `${prefix} ${suffix} (${streetShort})`;
+    if (roleLabels) {
+      const fn = firstNames[Math.floor(rng() * firstNames.length)];
+      const ln = surnames[Math.floor(rng() * surnames.length)];
+      const role = roleLabels[Math.floor(rng() * roleLabels.length)];
+      candidateName =
+        rng() > 0.35 ? `${fn} ${ln} (${role})` : `${fn} ${ln} · ${role}`;
     } else {
-      candidateName = `${streetShort} ${prefix} ${suffix}`;
+      const prefix = allPrefixes[Math.floor(rng() * allPrefixes.length)];
+      const suffix = suffixes[Math.floor(rng() * suffixes.length)];
+      const qualifier = rng() > 0.68 ? qualifiers[Math.floor(rng() * qualifiers.length)] : '';
+
+      // Mix naming patterns so every batch feels varied and authentic
+      const patternPick = rng();
+      if (patternPick < 0.55) {
+        candidateName = qualifier ? `${prefix} ${qualifier} ${suffix}` : `${prefix} ${suffix}`;
+      } else if (patternPick < 0.8) {
+        candidateName = `${prefix} ${suffix} (${streetShort})`;
+      } else {
+        candidateName = `${streetShort} ${prefix} ${suffix}`;
+      }
     }
 
     const nameKey = normalizeNameKey(candidateName);

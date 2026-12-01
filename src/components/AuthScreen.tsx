@@ -73,7 +73,7 @@ export function AuthScreen({
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
     if (!isValid10DigitMobile(mobileInput)) {
-      setError('Please enter a valid 10-digit Indian mobile number (e.g., 8961260151).');
+      setError('Please enter a valid 10-digit Indian mobile number.');
       return;
     }
     setError(null);
@@ -132,6 +132,7 @@ export function AuthScreen({
             {/* Passwordless Mobile Login Card */}
             <form
               onSubmit={handleSubmit}
+              autoComplete="off"
               className="mt-8 bg-white border border-slate-200 rounded-xl p-6 max-w-md"
             >
               <label
@@ -149,14 +150,16 @@ export function AuthScreen({
                   <Smartphone className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     id="mobile-login-input"
+                    name="mobile-login-input"
                     type="tel"
                     inputMode="tel"
+                    autoComplete="off"
                     value={mobileInput}
                     onChange={(e) => {
                       setMobileInput(e.target.value);
                       if (error) setError(null);
                     }}
-                    placeholder="e.g. 8961260151 or +91 89612 60151"
+                    placeholder="Enter 10-digit mobile number"
                     className="w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 py-2.5 text-sm font-mono tabular-nums text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
                   />
                 </div>
@@ -189,13 +192,13 @@ export function AuthScreen({
               )}
 
               <div className="mt-5 pt-4 border-t border-slate-100 flex items-center justify-between gap-3">
-                <span className="text-xs text-slate-500">Want to explore pre-loaded Barasat demo?</span>
+                <span className="text-xs text-slate-500">Want to explore the Barasat sample workspace?</span>
                 <button
                   type="button"
                   onClick={() => onLogin(DEMO_MOBILE)}
                   className="text-xs font-semibold text-blue-700 hover:text-blue-800 underline underline-offset-2 whitespace-nowrap"
                 >
-                  Use 8961260151
+                  Open Demo Workspace
                 </button>
               </div>
             </form>

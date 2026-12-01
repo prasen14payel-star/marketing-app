@@ -1,11 +1,23 @@
 export type FacebookInterestOption =
-  | 'Computer & IT Courses'
-  | 'Stock Market & Trading'
-  | 'Digital Marketing & Business Growth'
-  | 'E-commerce & Retail'
-  | 'Competitive Exams'
-  | 'Freelancing'
-  | 'Custom (Type Your Own Interest...)';
+  | 'Student (School / College)'
+  | 'Businessman / Shop Owner'
+  | 'Teacher / Professor / Tutor'
+  | 'Job Seeker / Fresher'
+  | 'Stock Market Trader / Investor'
+  | 'Homemaker / Housewife'
+  | 'Freelancer / Content Creator'
+  | 'Working Professional / Salaried Employee'
+  | 'Coaching Center & Tuition'
+  | 'Doctor / Clinic / Pharmacy'
+  | 'Real Estate / Property Dealer'
+  | 'Startup / Small Business Founder'
+  | 'NGO / Social Organization'
+  | 'Restaurant / Cafe / Sweet Shop'
+  | 'Salon / Beauty Parlour / Gym'
+  | 'Electronics / Mobile Store'
+  | 'Garments / Fashion Boutique'
+  | 'Custom (Type Your Own Category...)'
+  | (string & {});
 
 export type FacebookBehaviorOption =
   | 'Actively Looking for Courses'
@@ -38,6 +50,28 @@ export interface FacebookAudienceLead {
   intentSummary: string;
   profileUrl: string;
   sourceMode: string;
+}
+
+export function getFacebookMessageUrl(profileUrl: string): string {
+  try {
+    const parsed = new URL(profileUrl);
+    if (parsed.hostname.includes('facebook.com')) {
+      const cleanedPath = parsed.pathname.replace(/^\/+|\/+$/g, '');
+      const isDirectSlug =
+        cleanedPath &&
+        !cleanedPath.includes('/') &&
+        !cleanedPath.startsWith('search') &&
+        !cleanedPath.startsWith('groups') &&
+        !cleanedPath.startsWith('pages') &&
+        !cleanedPath.startsWith('profile.php');
+      if (isDirectSlug) {
+        return `https://m.me/${cleanedPath}`;
+      }
+    }
+  } catch {
+    // Fallback to original URL
+  }
+  return profileUrl;
 }
 
 const LOCAL_SUBAREAS: Record<string, string[]> = {
@@ -173,46 +207,163 @@ interface InterestSpec {
 function getInterestSpec(interest: string): InterestSpec {
   const lower = interest.toLowerCase();
 
-  if (lower.includes('computer') || lower.includes('it course')) {
+  if (lower.includes('student')) {
     return {
       pageSuffixes: [
-        'IT & Tally Careers',
-        'Computer Learners Hub',
-        'Office Automation & ADCA Forum',
-        'Youth Tech Skills Community',
-        'Digital Literacy Network',
+        'College & School Students Hub',
+        'Youth Career & IT Learners',
+        'Campus & Skill Forum',
+        'ADCA & Computer Student Circle',
+        'NextGen Scholars Network',
       ],
       intentTemplates: {
         'Actively Looking for Courses': [
-          'Asked about ADCA, DCA & Tally Prime GST batch timings',
-          'Searching for practical MS Office & Tally Prime certification nearby',
-          'Looking for morning/evening hands-on Computer Advance classes',
+          'College/school student asking about ADCA, Tally Prime & practical IT batches',
+          'Searching for weekend & evening computer certification near campus',
+          'Interested in job-oriented computer & stock market basics after exams',
         ],
         'Local Business / Shop Owner': [
-          'Looking for Tally Prime GST billing training for shop staff',
-          'Seeking office automation & Excel inventory skills for local store',
-          'Wants staff upskilled in computerized accounting & billing',
+          'Student assisting family shop & learning Tally GST billing',
+          'Exploring side-hustle digital marketing & campus promotion skills',
+          'Learning practical accounting & spreadsheet skills for family business',
         ],
         'Page Admin / Decision Maker': [
-          'Manages local education/career update page seeking IT tie-ups',
-          'Admin of local student job & skill-building community',
-          'Coordinates batch inquiries for computer & Tally certifications',
+          'Manages local college student community & admission updates page',
+          'Coordinates campus batch info & career workshops for peers',
+          'Runs local student helpdesk & study notes Facebook group',
         ],
         'Engaged in Educational Groups': [
-          'Active member in local computer course & career groups',
-          'Frequently comments on ADCA & job-oriented IT training posts',
-          'Engaged in student skill-development discussions',
+          'Active daily in local college notice, scholarship & skill groups',
+          'Comments on computer course demo & placement posts',
+          'Engaged in career-ready certification discussions',
         ],
         'Recent Career Seeker': [
-          'Fresh graduate seeking job-ready ADCA & Tally Prime skills',
-          'Preparing resume & looking for practical computer operator jobs',
-          'Exploring short-term certified IT courses for quick placement',
+          'Final-year student preparing for placements with practical computer skills',
+          'Looking for affordable certified ADCA/DCA training right away',
+          'Exploring internships & digital marketing skills alongside college',
         ],
       },
     };
   }
 
-  if (lower.includes('stock') || lower.includes('trading')) {
+  if (lower.includes('businessman') || lower.includes('shop owner')) {
+    return {
+      pageSuffixes: [
+        'Local Merchants & Traders Forum',
+        'Vyapar & Shop Growth Hub',
+        'Retail Owners Digital Circle',
+        'Market Business Collective',
+        'Store Owners & Billing Network',
+      ],
+      intentTemplates: {
+        'Actively Looking for Courses': [
+          'Shop owner looking for Tally Prime GST training for billing staff',
+          'Interested in learning WhatsApp & Facebook marketing for local shop',
+          'Wants practical Excel inventory & computerized billing skills',
+        ],
+        'Local Business / Shop Owner': [
+          'Active local business owner seeking more daily walk-in & WhatsApp leads',
+          'Looking for complete Digital Marketing, promo posters & Meta ad setup',
+          'Wants automated WhatsApp customer offers & festival greetings',
+        ],
+        'Page Admin / Decision Maker': [
+          'Admin of local storefront business page looking to scale online orders',
+          'Managing local trader association updates & vendor offers',
+          'Decision maker exploring cost-effective social media promotion',
+        ],
+        'Engaged in Educational Groups': [
+          'Asks questions in local entrepreneur & GST billing FB groups',
+          'Engages with retail lead-generation & business growth tips',
+          'Follows small-business online marketing threads',
+        ],
+        'Recent Career Seeker': [
+          'Expanding family business with modern digital storefront & billing',
+          'Seeking fast digital transformation for local retail shop',
+          'Learning online lead automation to grow store revenue',
+        ],
+      },
+    };
+  }
+
+  if (lower.includes('teacher') || lower.includes('professor') || lower.includes('tutor')) {
+    return {
+      pageSuffixes: [
+        'Educators & Tutors Network',
+        'Academic Mentors Guild',
+        'Teachers Digital Classroom Hub',
+        'Private Tutors Collective',
+        'Faculty & Pedagogy Circle',
+      ],
+      intentTemplates: {
+        'Actively Looking for Courses': [
+          'Tutor looking to upgrade digital presentation, Excel & online teaching tools',
+          'Interested in stock market wealth management & computer productivity',
+          'Searching for smart classroom & AI content creation skills',
+        ],
+        'Local Business / Shop Owner': [
+          'Runs private tuition batches & wants more student admissions online',
+          'Looking for Digital Marketing & WhatsApp parent-broadcast promotion',
+          'Wants branded admission posters & short promo reels for new batches',
+        ],
+        'Page Admin / Decision Maker': [
+          'Administers active local study notes & teacher guidance FB page',
+          'Manages batch announcements for school & competitive students',
+          'Recommends trusted computer training & career institutes to students',
+        ],
+        'Engaged in Educational Groups': [
+          'Mentors students regularly in local academic & exam prep FB groups',
+          'Shares study resources & career skill advice with learners',
+          'Active in educator communities across North 24 Parganas & Kolkata',
+        ],
+        'Recent Career Seeker': [
+          'Young tutor building an independent online/offline coaching brand',
+          'Exploring additional income streams via Stock Market & digital courses',
+          'Seeking digital promotion support to fill upcoming tuition batches',
+        ],
+      },
+    };
+  }
+
+  if (lower.includes('job seeker') || lower.includes('fresher')) {
+    return {
+      pageSuffixes: [
+        'Freshers & Job Alerts Network',
+        'Career & Placement Aspirants',
+        'Office Jobs & Skill Circle',
+        'WB Govt & Private Job Seekers',
+        'Youth Employment Forum',
+      ],
+      intentTemplates: {
+        'Actively Looking for Courses': [
+          'Searching for job-ready ADCA, Advanced Excel & Tally Prime GST batches',
+          'Needs valid computer certificate & practical typing/office skills',
+          'Looking for fast-track career course with placement assistance',
+        ],
+        'Local Business / Shop Owner': [
+          'Seeking part-time billing/back-office work at local shops & firms',
+          'Exploring freelance digital marketing services to earn independently',
+          'Learning practical accounting & office automation for immediate work',
+        ],
+        'Page Admin / Decision Maker': [
+          'Shares daily walk-in interview & local job vacancy alerts on Facebook',
+          'Coordinates local fresher guidance & resume-building threads',
+          'Active contributor in regional recruitment & training pages',
+        ],
+        'Engaged in Educational Groups': [
+          'Active daily in Kolkata/Barasat job vacancy & exam prep FB groups',
+          'Asks about recognized ADCA certificates & Tally interview prep',
+          'Engages with career-building & computer training posts',
+        ],
+        'Recent Career Seeker': [
+          'Fresher actively applying for office executive, accounts & MIS roles',
+          'Looking for hands-on computer & digital skill upgrade this month',
+          'Ready to enroll in practical morning/evening training classes',
+        ],
+      },
+    };
+  }
+
+  if (lower.includes('stock') || lower.includes('trader') || lower.includes('investor')) {
     return {
       pageSuffixes: [
         'Stock Market Learners Club',
@@ -251,124 +402,46 @@ function getInterestSpec(interest: string): InterestSpec {
     };
   }
 
-  if (lower.includes('digital marketing') || lower.includes('business growth')) {
+  if (lower.includes('homemaker') || lower.includes('housewife')) {
     return {
       pageSuffixes: [
-        'Business Growth & Ads Collective',
-        'Local Merchants Digital Hub',
-        'Social Media & Lead Studio',
-        'Retail Promotion Network',
-        'Entrepreneurs Growth Circle',
+        'Women Entrepreneurs & Homemakers Hub',
+        'Home-Based Business Circle',
+        'Smart Moms & Skills Community',
+        'Boutique & Home Bakers Network',
+        'Independent Women Guild',
       ],
       intentTemplates: {
         'Actively Looking for Courses': [
-          'Wants to learn Meta Ads, SEO & WhatsApp marketing practically',
-          'Searching for complete Digital Marketing course for business/career',
-          'Interested in hands-on social media promotion & lead generation',
+          'Interested in flexible daytime computer basics, Tally or Stock Market classes',
+          'Looking to learn Digital Marketing to start a home-based venture',
+          'Searching for beginner-friendly online earning & practical IT skills',
         ],
         'Local Business / Shop Owner': [
-          'Shop/institute owner wanting more local leads via FB & WhatsApp',
-          'Seeking complete Digital Marketing service to boost store footfall',
-          'Looking for festival offer posters, promo reels & local ad setup',
+          'Runs home-based boutique, catering or craft business seeking FB customers',
+          'Needs affordable Digital Marketing, offer posters & WhatsApp order setup',
+          'Looking to grow local neighborhood repeat buyers via social media',
         ],
         'Page Admin / Decision Maker': [
-          'Business page admin seeking automated posting & lead generation',
-          'Managing local brand page and looking for paid/organic growth',
-          'Looking for monthly Digital Marketing & WhatsApp outreach support',
+          'Manages local women entrepreneurship & home-business showcase page',
+          'Active seller in local ladies fashion & food Facebook groups',
+          'Organizes neighborhood exhibitions & festive pop-up promotions',
         ],
         'Engaged in Educational Groups': [
-          'Engaged in local entrepreneur & digital marketing strategy groups',
-          'Asks questions about Facebook Page growth & Meta lead forms',
-          'Follows small-business online marketing tips & tutorials',
+          'Active in work-from-home skill, stock market & craft FB communities',
+          'Asks about flexible afternoon batches & self-reliance courses',
+          'Engages with social selling & online marketing tutorials',
         ],
         'Recent Career Seeker': [
-          'Seeking job-ready Digital Marketing & Meta Ads practical skills',
-          'Looking to become a freelance social media & ads specialist',
-          'Exploring career transition into digital growth & content creation',
+          'Restarting career with practical MS Office, Tally Prime or digital skills',
+          'Looking for flexible work-from-home / part-time income skills',
+          'Exploring guided stock market investing & social media management',
         ],
       },
     };
   }
 
-  if (lower.includes('e-commerce') || lower.includes('retail')) {
-    return {
-      pageSuffixes: [
-        'Retail & Marketplace Sellers',
-        'Boutique & Direct Commerce Hub',
-        'Local Shoppers & Sellers Network',
-        'Storefront Digital Guild',
-        'Online Catalog Merchants',
-      ],
-      intentTemplates: {
-        'Actively Looking for Courses': [
-          'Wants to learn online catalog sales & social commerce ads',
-          'Searching for practical e-commerce & WhatsApp Business training',
-          'Interested in product photography, poster design & ad scaling',
-        ],
-        'Local Business / Shop Owner': [
-          'Retail shop owner looking to convert FB viewers to WhatsApp orders',
-          'Boutique/garment seller scaling local delivery via Facebook',
-          'Seeking automated festival promos & local customer outreach',
-        ],
-        'Page Admin / Decision Maker': [
-          'Administers active local retail storefront Facebook Page',
-          'Runs Facebook Live shopping & catalog updates for local buyers',
-          'Looking to automate customer FAQ replies on FB & WhatsApp',
-        ],
-        'Engaged in Educational Groups': [
-          'Active in local business & online seller support communities',
-          'Shares retail inventory & social selling tips in FB groups',
-          'Follows WhatsApp commerce & Facebook Marketplace growth threads',
-        ],
-        'Recent Career Seeker': [
-          'Planning to launch a home-based e-commerce & reseller store',
-          'Learning digital storefront management & social ad promotion',
-          'Seeking practical e-commerce & Tally billing skills',
-        ],
-      },
-    };
-  }
-
-  if (lower.includes('competitive') || lower.includes('exam')) {
-    return {
-      pageSuffixes: [
-        'Competitive Exam Study Circle',
-        'WBCS & Govt Job Aspirants',
-        'SSC & Banking Prep Network',
-        'Career & Mock Test Forum',
-        'Scholar Guidance Group',
-      ],
-      intentTemplates: {
-        'Actively Looking for Courses': [
-          'Searching for computer proficiency & typing test prep for govt exams',
-          'Looking for structured guidance & certified ADCA/DCA eligibility',
-          'Interested in exam-oriented computer & quantitative skill batches',
-        ],
-        'Local Business / Shop Owner': [
-          'Coaching/bookshop owner partnering for exam prep student batches',
-          'Looking for digital promotion for competitive exam test series',
-          'Wants automated WhatsApp notices for exam batch reminders',
-        ],
-        'Page Admin / Decision Maker': [
-          'Manages local govt job notification & study material FB page',
-          'Admin of student mock-test & career guidance group',
-          'Shares daily exam alerts & course recommendations',
-        ],
-        'Engaged in Educational Groups': [
-          'Active daily in WBCS, SSC & Railway preparation FB groups',
-          'Asks about Govt-recognized computer certificate requirements',
-          'Discusses syllabus, batches & local training options',
-        ],
-        'Recent Career Seeker': [
-          'Preparing for state/central jobs requiring computer certification',
-          'Actively seeking Govt-valid ADCA/DCA & practical computer speed',
-          'Looking for affordable local training batches near station',
-        ],
-      },
-    };
-  }
-
-  if (lower.includes('freelanc')) {
+  if (lower.includes('freelanc') || lower.includes('content creator')) {
     return {
       pageSuffixes: [
         'Freelancers & Creators Guild',
@@ -384,30 +457,420 @@ function getInterestSpec(interest: string): InterestSpec {
           'Searching for AI tools, graphic design & client outreach skills',
         ],
         'Local Business / Shop Owner': [
-          'Independent service provider scaling client bookings online',
-          'Looking to learn self-managed social media & poster creation',
-          'Wants automated WhatsApp follow-up for freelance inquiries',
+          'Independent creator/service provider scaling client bookings online',
+          'Looking to learn self-managed social media & poster/reel automation',
+          'Wants automated WhatsApp follow-up for freelance & brand inquiries',
         ],
         'Page Admin / Decision Maker': [
-          'Runs creative studio / portfolio page on Facebook',
+          'Runs creative studio / reels & portfolio page on Facebook',
           'Manages local freelancer & remote skill-sharing community',
-          'Connects local businesses with trained digital talent',
+          'Connects local businesses with trained digital media talent',
         ],
         'Engaged in Educational Groups': [
-          'Active in Canva, Web Design & freelancing mentorship FB groups',
+          'Active in Canva, Video Editing & freelancing mentorship FB groups',
           'Follows discussions on landing local & remote digital clients',
-          'Engaged with AI productivity & portfolio skill threads',
+          'Engaged with AI productivity & creator monetization threads',
         ],
         'Recent Career Seeker': [
-          'College student/graduate building freelance income alongside study',
-          'Seeking client-ready computer, design & marketing skills',
+          'Building freelance/creator income alongside college or part-time work',
+          'Seeking client-ready computer, design & Meta Ads skills',
           'Exploring flexible remote/freelance project workflows',
         ],
       },
     };
   }
 
-  // Custom interest fallback — 100% tailored to the user's exact custom interest text
+  if (lower.includes('working professional') || lower.includes('salaried')) {
+    return {
+      pageSuffixes: [
+        'Working Professionals Circle',
+        'Weekend Upskilling Network',
+        'Corporate & Accounts Guild',
+        'Executive Career & Finance Hub',
+        'Salaried Investors Forum',
+      ],
+      intentTemplates: {
+        'Actively Looking for Courses': [
+          'Looking for Sunday/evening batches in Advanced Excel, MIS & Tally Prime',
+          'Interested in weekend Stock Market Trading & wealth-building classes',
+          'Wants fast promotion through practical AI & Digital Marketing skills',
+        ],
+        'Local Business / Shop Owner': [
+          'Planning a side business alongside job & exploring digital promotion',
+          'Seeking part-time equity/swing trading mentorship for extra income',
+          'Looking for automated social media tools for side hustle',
+        ],
+        'Page Admin / Decision Maker': [
+          'Manages alumni or local office-commuter update page on Facebook',
+          'Coordinates team skill upgrades & corporate training inquiries',
+          'Shares finance, career growth & weekend workshop posts',
+        ],
+        'Engaged in Educational Groups': [
+          'Active in Excel automation, GST compliance & personal finance groups',
+          'Engages with weekend career advancement & stock market threads',
+          'Follows practical upskilling posts after office hours',
+        ],
+        'Recent Career Seeker': [
+          'Working executive aiming for senior accounts/MIS/marketing switch',
+          'Upgrading resume with Tally GST & AI productivity certification',
+          'Seeking weekend practical training near metro/railway station',
+        ],
+      },
+    };
+  }
+
+  if (lower.includes('coaching') || lower.includes('tuition')) {
+    return {
+      pageSuffixes: [
+        'Coaching & Tuition Network',
+        'Academic & Exam Academy Hub',
+        'Scholars & Batch Promoters',
+        'Tutorial Centers Collective',
+        'Admission Growth Circle',
+      ],
+      intentTemplates: {
+        'Actively Looking for Courses': [
+          'Coaching center exploring computer lab or skill-partner tie-ups',
+          'Interested in training faculty on digital tools & smart marketing',
+          'Looking for certified ADCA/Tally add-on modules for students',
+        ],
+        'Local Business / Shop Owner': [
+          'Coaching/tuition owner wanting higher student admissions via Meta Ads',
+          'Seeking branded admission posters, promo reels & WhatsApp follow-up',
+          'Looking for complete Digital Marketing to fill new academic batches',
+        ],
+        'Page Admin / Decision Maker': [
+          'Runs active coaching institute Facebook Page posting batch results',
+          'Decision maker looking to automate student inquiry & fee reminders',
+          'Manages local education community & competitive exam alerts',
+        ],
+        'Engaged in Educational Groups': [
+          'Active in local tuition, WBCHSE & competitive prep Facebook groups',
+          'Shares admission notices & seeks better local student reach',
+          'Follows edtech marketing & admission funnel discussions',
+        ],
+        'Recent Career Seeker': [
+          'Expanding tuition classes into full-scale local coaching academy',
+          'Seeking digital branding & lead automation to attract parents/students',
+          'Partnering with career institutes for value-added student courses',
+        ],
+      },
+    };
+  }
+
+  if (lower.includes('doctor') || lower.includes('clinic') || lower.includes('pharmacy')) {
+    return {
+      pageSuffixes: [
+        'Clinics & Healthcare Network',
+        'Medical & Pharmacy Owners Hub',
+        'Wellness & Diagnostics Forum',
+        'Healthcare Digital Connect',
+        'Local MedTech & Care Circle',
+      ],
+      intentTemplates: {
+        'Actively Looking for Courses': [
+          'Clinic/pharmacy looking for Tally billing & reception staff training',
+          'Interested in healthcare digital presence & local patient trust',
+          'Seeking Excel & computerized inventory training for pharmacy staff',
+        ],
+        'Local Business / Shop Owner': [
+          'Clinic/diagnostic/pharmacy owner wanting local Google & FB visibility',
+          'Seeking Digital Marketing for health checkup camps & patient bookings',
+          'Needs automated WhatsApp appointment & medicine refill reminders',
+        ],
+        'Page Admin / Decision Maker': [
+          'Administers local polyclinic or diagnostic center Facebook Page',
+          'Decision maker looking for professional health awareness posters/reels',
+          'Coordinates doctor chamber timings & patient inquiry desk',
+        ],
+        'Engaged in Educational Groups': [
+          'Shares wellness tips & diagnostic camp updates in local city groups',
+          'Engages with healthcare marketing & clinic management discussions',
+          'Active in local medical & pharmacy association communities',
+        ],
+        'Recent Career Seeker': [
+          'Opening new pharmacy/diagnostic center seeking fast local awareness',
+          'Looking for patient lead generation & WhatsApp follow-up setup',
+          'Hiring/training front-desk staff in computerized billing & CRM',
+        ],
+      },
+    };
+  }
+
+  if (lower.includes('real estate') || lower.includes('property')) {
+    return {
+      pageSuffixes: [
+        'Real Estate & Property Circle',
+        'Home Buyers & Builders Hub',
+        'Plots & Flats Advisors',
+        'Realty Brokers Network',
+        'Local Developers & Estates',
+      ],
+      intentTemplates: {
+        'Actively Looking for Courses': [
+          'Property agent learning Meta Lead Ads & digital property showcasing',
+          'Looking for video reel editing & WhatsApp CRM automation training',
+          'Interested in real estate marketing & investment fundamentals',
+        ],
+        'Local Business / Shop Owner': [
+          'Property dealer/developer needing verified buyer leads in local area',
+          'Seeking complete Digital Marketing for flat/plot site-visit bookings',
+          'Needs automated WhatsApp property brochure & follow-up alerts',
+        ],
+        'Page Admin / Decision Maker': [
+          'Manages active residential flats & land listings Facebook Page',
+          'Decision maker running sponsored local property campaigns',
+          'Admin of city home-buyers & rental housing FB group',
+        ],
+        'Engaged in Educational Groups': [
+          'Posts flats, plots & commercial space listings in local FB groups',
+          'Engages with property lead-gen & Facebook Ads optimization tips',
+          'Active in regional realtors & housing society networks',
+        ],
+        'Recent Career Seeker': [
+          'New real estate consultant building a local buyer/seller pipeline',
+          'Looking for high-converting property posters, reels & lead follow-up',
+          'Seeking digital marketing support to close faster site visits',
+        ],
+      },
+    };
+  }
+
+  if (lower.includes('startup') || lower.includes('small business') || lower.includes('founder')) {
+    return {
+      pageSuffixes: [
+        'Startups & Founders Collective',
+        'MSME & New Ventures Hub',
+        'Young Founders Growth Circle',
+        'Local D2C & Service Brands',
+        'Entrepreneurs Launchpad',
+      ],
+      intentTemplates: {
+        'Actively Looking for Courses': [
+          'Founder looking to master Digital Marketing, Meta Ads & Tally GST',
+          'Upskilling early team in office automation, design & outreach',
+          'Searching for practical business growth & AI marketing workflows',
+        ],
+        'Local Business / Shop Owner': [
+          'Small business founder seeking consistent online leads on a budget',
+          'Looking for full-stack Digital Marketing, branding & WhatsApp CRM',
+          'Wants automated social media posting & local customer acquisition',
+        ],
+        'Page Admin / Decision Maker': [
+          'Founder running startup brand page looking to scale regional reach',
+          'Decision maker open to digital marketing & software partnerships',
+          'Active in local MSME & young entrepreneur networks',
+        ],
+        'Engaged in Educational Groups': [
+          'Participates in startup growth, Meta Ads & B2B lead-gen FB groups',
+          'Shares early-stage scaling challenges & seeks marketing tools',
+          'Follows AI automation & small-business digital playbooks',
+        ],
+        'Recent Career Seeker': [
+          'Newly launched founder building initial 100 local clients online',
+          'Looking for affordable branding posters, promo reels & outreach tools',
+          'Exploring cost-effective lead discovery & WhatsApp automation',
+        ],
+      },
+    };
+  }
+
+  if (lower.includes('ngo') || lower.includes('social organization')) {
+    return {
+      pageSuffixes: [
+        'Social Welfare & NGO Network',
+        'Community Impact Collective',
+        'Youth & Education Trusts',
+        'Volunteer & Seva Forum',
+        'Civic & Skill Foundations',
+      ],
+      intentTemplates: {
+        'Actively Looking for Courses': [
+          'NGO coordinating subsidized computer & skill training for youth',
+          'Looking for ADCA/DCA skill partners & digital literacy workshops',
+          'Training volunteers in social media storytelling & Excel reporting',
+        ],
+        'Local Business / Shop Owner': [
+          'Social trust seeking wider local visibility for charity & skill drives',
+          'Needs outreach posters, event reels & volunteer WhatsApp broadcasts',
+          'Looking for digital promotion support for community camps',
+        ],
+        'Page Admin / Decision Maker': [
+          'Manages local NGO/foundation page sharing community impact stories',
+          'Secretary/coordinator partnering with training centers for youth jobs',
+          'Organizes free career counseling & blood/health camps locally',
+        ],
+        'Engaged in Educational Groups': [
+          'Active in youth empowerment, free skill & education FB groups',
+          'Connects underprivileged students with practical career institutes',
+          'Follows community grant, CSR & volunteer outreach discussions',
+        ],
+        'Recent Career Seeker': [
+          'Social worker/volunteer launching local youth skill initiative',
+          'Looking for digital outreach & career-training collaborations',
+          'Building volunteer & donor communication channels on WhatsApp/FB',
+        ],
+      },
+    };
+  }
+
+  if (lower.includes('restaurant') || lower.includes('cafe') || lower.includes('sweet')) {
+    return {
+      pageSuffixes: [
+        'Foodies, Cafes & Sweets Hub',
+        'Local Dining & Kitchens Guild',
+        'Bistro & Confectionery Circle',
+        'Food Delivery & Dine-In Pages',
+        'Culinary & Mishtanna Network',
+      ],
+      intentTemplates: {
+        'Actively Looking for Courses': [
+          'Cafe/restaurant owner training manager in Tally billing & social ads',
+          'Interested in food reel creation & local Instagram/FB promotion',
+          'Looking for staff upskilling in POS billing & customer service',
+        ],
+        'Local Business / Shop Owner': [
+          'Restaurant/sweet shop wanting more local dine-in & party orders',
+          'Needs mouth-watering combo offer posters, festival reels & Meta Ads',
+          'Looking to build WhatsApp VIP menu & festive pre-order broadcasts',
+        ],
+        'Page Admin / Decision Maker': [
+          'Administers popular local food joint or sweet shop Facebook Page',
+          'Decision maker seeking weekly social creatives & local foodie reach',
+          'Active in city food review & weekend dining recommendation groups',
+        ],
+        'Engaged in Educational Groups': [
+          'Posts daily specials & festive sweet hampers in neighborhood groups',
+          'Engages with restaurant marketing & Zomato/direct-order tips',
+          'Active in local hospitality & catering owner communities',
+        ],
+        'Recent Career Seeker': [
+          'Cloud kitchen or new cafe founder looking for rapid local awareness',
+          'Seeking affordable Digital Marketing to drive weekend footfall',
+          'Building direct WhatsApp repeat-order customer base',
+        ],
+      },
+    };
+  }
+
+  if (lower.includes('salon') || lower.includes('beauty') || lower.includes('parlour') || lower.includes('gym')) {
+    return {
+      pageSuffixes: [
+        'Beauty, Salon & Fitness Hub',
+        'Makeover & Wellness Studios',
+        'Unisex Parlours & Gyms Guild',
+        'Bridal & Fitness Community',
+        'Local Lifestyle & Grooming',
+      ],
+      intentTemplates: {
+        'Actively Looking for Courses': [
+          'Salon/gym owner learning Instagram Reels & Meta Ads for bookings',
+          'Interested in staff CRM & WhatsApp appointment follow-up skills',
+          'Looking for social media content design for seasonal offers',
+        ],
+        'Local Business / Shop Owner': [
+          'Parlour/salon/gym wanting bridal bookings & monthly memberships',
+          'Needs eye-catching festive discount posters, promo reels & local ads',
+          'Seeking automated WhatsApp appointment reminders & renewal nudges',
+        ],
+        'Page Admin / Decision Maker': [
+          'Manages local bridal studio, salon or fitness club Facebook Page',
+          'Decision maker investing in geo-targeted Meta Ads within 5–10 km',
+          'Active promoter of transformation reels & membership packages',
+        ],
+        'Engaged in Educational Groups': [
+          'Shares grooming, bridal & fitness transformation tips in local groups',
+          'Engages with salon/gym lead-generation & branding discussions',
+          'Follows local lifestyle & wedding vendor collaboration posts',
+        ],
+        'Recent Career Seeker': [
+          'Launching new boutique salon or fitness studio seeking founding members',
+          'Looking for fast local lead generation & WhatsApp booking automation',
+          'Building regular neighborhood clientele via Facebook & Instagram',
+        ],
+      },
+    };
+  }
+
+  if (lower.includes('electronics') || lower.includes('mobile')) {
+    return {
+      pageSuffixes: [
+        'Mobile & Electronics Dealers',
+        'Gadgets & Telecom Plaza Hub',
+        'Smartphones & Appliances Guild',
+        'Tech Retail & EMI Circle',
+        'Local Electronics Merchants',
+      ],
+      intentTemplates: {
+        'Actively Looking for Courses': [
+          'Store owner training staff in Tally Prime GST & serial inventory',
+          'Interested in local Meta Ads & WhatsApp catalog marketing',
+          'Looking for quick product-reel & festive offer poster tools',
+        ],
+        'Local Business / Shop Owner': [
+          'Mobile/electronics store wanting local EMI & exchange inquiries',
+          'Needs festival sale posters, gadget promo reels & WhatsApp follow-up',
+          'Seeking complete Digital Marketing to compete with online portals',
+        ],
+        'Page Admin / Decision Maker': [
+          'Runs local smartphone & home-appliance showroom Facebook Page',
+          'Posts unboxing reels & zero-down-payment offers for nearby buyers',
+          'Decision maker looking to automate customer stock & price replies',
+        ],
+        'Engaged in Educational Groups': [
+          'Active in local gadget buy/sell & smartphone launch FB communities',
+          'Follows electronics retail marketing & Tally GST accounting threads',
+          'Shares showroom deals in neighborhood marketplace groups',
+        ],
+        'Recent Career Seeker': [
+          'Mobile shop/repair studio expanding into full gadget accessories retail',
+          'Seeking local customer acquisition via Facebook & WhatsApp',
+          'Looking for computerized billing & automated buyer reminders',
+        ],
+      },
+    };
+  }
+
+  if (lower.includes('garment') || lower.includes('fashion') || lower.includes('boutique')) {
+    return {
+      pageSuffixes: [
+        'Boutiques & Garments Collective',
+        'Saree & Fashion Sellers Hub',
+        'Apparel & Ethnic Wear Network',
+        'Local Designers & Tailors',
+        'Trendy Fashion Showrooms',
+      ],
+      intentTemplates: {
+        'Actively Looking for Courses': [
+          'Boutique owner learning Facebook Live selling, Reels & Meta Ads',
+          'Training showroom staff in Tally Prime billing & size inventory',
+          'Interested in digital catalog creation & WhatsApp commerce',
+        ],
+        'Local Business / Shop Owner': [
+          'Garment/boutique owner seeking festive & wedding season buyers',
+          'Needs attractive collection posters, lookbook reels & local ads',
+          'Wants automated WhatsApp broadcast alerts for new stock arrivals',
+        ],
+        'Page Admin / Decision Maker': [
+          'Administers active saree/ethnic boutique Facebook Page & Live sales',
+          'Decision maker seeking consistent local footfall & online orders',
+          'Manages local fashion showcase & festive exhibition promotions',
+        ],
+        'Engaged in Educational Groups': [
+          'Posts boutique collections & seasonal offers in women/city FB groups',
+          'Engages with apparel e-commerce & Meta catalog ad strategies',
+          'Active in local textile & fashion entrepreneur communities',
+        ],
+        'Recent Career Seeker': [
+          'Growing home boutique into a branded retail & online fashion label',
+          'Looking for affordable Digital Marketing & WhatsApp order automation',
+          'Building loyal repeat buyers across Barasat & Kolkata neighborhoods',
+        ],
+      },
+    };
+  }
+
+  // Custom category fallback — 100% tailored to the user's exact custom category/interest text
   const cleanInt = interest.trim() || 'Skill & Business Growth';
   return {
     pageSuffixes: [

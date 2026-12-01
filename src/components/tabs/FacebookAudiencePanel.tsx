@@ -20,6 +20,7 @@ import type { BusinessProfile, LeadRecord } from '../../types';
 import { apiService } from '../../services/apiService';
 import {
   generateTargetedFacebookAudience,
+  getFacebookMessageUrl,
   type FacebookAccountTypeOption,
   type FacebookAgeGroupOption,
   type FacebookAudienceLead,
@@ -49,16 +50,27 @@ interface FacebookAudiencePanelProps {
 }
 
 const FB_INTEREST_OPTIONS: FacebookInterestOption[] = [
-  'Computer & IT Courses',
-  'Stock Market & Trading',
-  'Digital Marketing & Business Growth',
-  'E-commerce & Retail',
-  'Competitive Exams',
-  'Freelancing',
-  'Custom (Type Your Own Interest...)',
+  'Student (School / College)',
+  'Businessman / Shop Owner',
+  'Teacher / Professor / Tutor',
+  'Job Seeker / Fresher',
+  'Stock Market Trader / Investor',
+  'Homemaker / Housewife',
+  'Freelancer / Content Creator',
+  'Working Professional / Salaried Employee',
+  'Coaching Center & Tuition',
+  'Doctor / Clinic / Pharmacy',
+  'Real Estate / Property Dealer',
+  'Startup / Small Business Founder',
+  'NGO / Social Organization',
+  'Restaurant / Cafe / Sweet Shop',
+  'Salon / Beauty Parlour / Gym',
+  'Electronics / Mobile Store',
+  'Garments / Fashion Boutique',
+  'Custom (Type Your Own Category...)',
 ];
 
-const CUSTOM_INTEREST_OPTION: FacebookInterestOption = 'Custom (Type Your Own Interest...)';
+const CUSTOM_INTEREST_OPTION: FacebookInterestOption = 'Custom (Type Your Own Category...)';
 
 const FB_BEHAVIOR_OPTIONS: FacebookBehaviorOption[] = [
   'Actively Looking for Courses',
@@ -93,7 +105,7 @@ export function FacebookAudiencePanel({
   const [location, setLocation] = useState('Barasat, Kolkata');
   const [radius, setRadius] = useState<string>('Within 10 km');
   const [selectedInterest, setSelectedInterest] =
-    useState<FacebookInterestOption>('Computer & IT Courses');
+    useState<FacebookInterestOption>('Student (School / College)');
   const [customInterest, setCustomInterest] = useState('');
   const [behavior, setBehavior] = useState<FacebookBehaviorOption>(
     'Actively Looking for Courses'
@@ -107,6 +119,7 @@ export function FacebookAudiencePanel({
   const [providerUsed, setProviderUsed] = useState<string | null>(null);
   const [results, setResults] = useState<FacebookAudienceLead[]>([]);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [messagedIds, setMessagedIds] = useState<Set<string>>(new Set());
 
   const seenFbRef = useRef<{
     displayNames: string[];
@@ -178,7 +191,7 @@ export function FacebookAudiencePanel({
       return;
     }
     if (!activeInterest) {
-      onNotify('error', 'Interest required', 'Please enter a custom audience interest.');
+      onNotify('error', 'Category required', 'Please enter a custom target category or audience segment.');
       return;
     }
 
@@ -289,6 +302,32 @@ export function FacebookAudiencePanel({
       .replace(/\{business\}/gi, business.name);
   }
 
+  function copyMessageText(message: string) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      void navigator.clipboard.writeText(message).catch(() => {});
+    }
+  }
+
+  function markLeadMessaged(id: string) {
+    setMessagedIds((prev) => {
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+    setFbQueue((prev) => prev.map((q) => (q.id === id ? { ...q, sent: true } : q)));
+  }
+
+  function handleSendDirectMessage(lead: FacebookAudienceLead) {
+    const personalized = personalizeDm(dmTemplate, lead);
+    copyMessageText(personalized);
+    markLeadMessaged(lead.id);
+    onNotify(
+      'success',
+      'Message copied! Paste & Send in Facebook/Messenger',
+      `Personalized message ready for ${lead.name}`
+    );
+  }
+
   function toggleSelectAll() {
     if (selectedIds.size === results.length) {
       setSelectedIds(new Set());
@@ -396,7 +435,7 @@ export function FacebookAudiencePanel({
       interest: lead.interest,
       profileUrl: lead.profileUrl,
       personalizedMessage: personalizeDm(dmTemplate, lead),
-      sent: false,
+      sent: messagedIds.has(lead.id),
     }));
 
     setFbQueue(queue);
@@ -407,7 +446,7 @@ export function FacebookAudiencePanel({
       title: `Facebook Audience: ${activeInterest} (${location})`,
       channel: 'WhatsApp',
       recipientCount: queue.length,
-      deliveredCount: 0,
+      deliveredCount: queue.filter((q) => q.sent).length,
       messageTemplate: dmTemplate,
       delaySeconds: 1,
       status: 'In Progress',
@@ -416,14 +455,24 @@ export function FacebookAudiencePanel({
     onCampaignLogged();
     onNotify(
       'success',
-      `Facebook Outreach Queue ready (${queue.length} targets)`,
-      'Click "Open Profile / Message" per target to send personalized DMs.'
+      `Direct Message Queue ready (${queue.length} targets)`,
+      'Click "Send Message" per target to copy the personalized DM and open Messenger/Facebook.'
     );
   }
 
   function handleToggleQueueSent(id: string, forceTrue?: boolean) {
     setFbQueue((prev) =>
-      prev.map((q) => (q.id === id ? { ...q, sent: forceTrue ? true : !q.sent } : q))
+      prev.map((q) => {
+        if (q.id !== id) return q;
+        const nextSent = forceTrue ? true : !q.sent;
+        setMessagedIds((prevSet) => {
+          const nextSet = new Set(prevSet);
+          if (nextSent) nextSet.add(id);
+          else nextSet.delete(id);
+          return nextSet;
+        });
+        return { ...q, sent: nextSent };
+      })
     );
   }
 
@@ -435,7 +484,7 @@ export function FacebookAudiencePanel({
           `${idx + 1}. ${q.name} (${q.handle}) | ${q.accountType} | ${q.location} | ${q.profileUrl}`
       )
       .join('\n');
-    void navigator.clipboard.writeText(text);
+    copyMessageText(text);
     setCopiedList(true);
     setTimeout(() => setCopiedList(false), 2000);
     onNotify('success', `Copied ${fbQueue.length} Facebook targets`, 'Outreach list copied to clipboard.');
@@ -449,8 +498,8 @@ export function FacebookAudiencePanel({
   const whatsappReportText = [
     `*${business.name} — Targeted Facebook Lead Report*`,
     `Location: ${location} (${radius})`,
-    `Interest: ${activeInterest} | Behavior: ${behavior}`,
-    `Segment: ${ageGroup} | Type: ${accountType}`,
+    `Segment: ${activeInterest} | Behavior: ${behavior}`,
+    `Age: ${ageGroup} | Type: ${accountType}`,
     '',
     `Targeted Accounts (${fbQueue.length}):`,
     ...fbQueue.map(
@@ -467,10 +516,10 @@ export function FacebookAudiencePanel({
     <div className="space-y-6">
       <form
         onSubmit={handleSearch}
-        className="rounded-xl border border-slate-200 bg-white p-6 space-y-4"
+        className="rounded-xl border border-slate-200 bg-white p-4 sm:p-6 space-y-4"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
+          <div className="min-w-0">
             <h2 className="font-display text-lg font-bold text-slate-900">
               Facebook Targeted Audience & Account Finder
             </h2>
@@ -478,7 +527,7 @@ export function FacebookAudiencePanel({
               Precision multi-filter targeting for public Facebook profiles, business pages & group contributors—zero random results.
             </p>
           </div>
-          <span className="inline-flex items-center gap-1.5 rounded-md bg-blue-50 border border-blue-200 px-2.5 py-1 text-[11px] font-semibold text-blue-800">
+          <span className="inline-flex items-center gap-1.5 rounded-md bg-blue-50 border border-blue-200 px-2.5 py-1 text-[11px] font-semibold text-blue-800 shrink-0">
             <Filter className="h-3 w-3" />
             Strict 4-Filter Match
           </span>
@@ -517,12 +566,16 @@ export function FacebookAudiencePanel({
             </select>
           </div>
 
-          {/* 2. User Interest & Intent */}
+          {/* 2. Category / Target Audience Segment */}
           <div className="lg:col-span-3">
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
-              2. User Interest & Intent
+            <label
+              htmlFor="fb-category-select"
+              className="block text-xs font-semibold text-slate-700 mb-1"
+            >
+              2. Category / Target Audience Segment
             </label>
             <select
+              id="fb-category-select"
               value={selectedInterest}
               onChange={(e) => setSelectedInterest(e.target.value as FacebookInterestOption)}
               className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
@@ -555,7 +608,7 @@ export function FacebookAudiencePanel({
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-end">
-          {/* 4. Age Group */}
+          {/* 4a. Age Group */}
           <div className="lg:col-span-4">
             <label className="block text-xs font-semibold text-slate-700 mb-1">
               4a. Target Age Group
@@ -610,7 +663,7 @@ export function FacebookAudiencePanel({
         {isCustomInterest && (
           <div className="pt-1">
             <label className="block text-xs font-semibold text-slate-700 mb-1">
-              Custom Target Interest
+              Custom Target Category / Audience
             </label>
             <input
               type="text"
@@ -626,12 +679,12 @@ export function FacebookAudiencePanel({
 
       {results.length > 0 && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Matched Audience Table */}
-          <div className="lg:col-span-7 rounded-xl border border-slate-200 bg-white overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
-              <div className="text-xs text-slate-600">
+          {/* Responsive Matched Audience Cards (Zero Horizontal Overflow on Any Screen) */}
+          <div className="lg:col-span-7 min-w-0 rounded-xl border border-slate-200 bg-white overflow-hidden">
+            <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs text-slate-600 min-w-0">
                 <strong className="text-slate-900">{results.length} Matched Accounts</strong> ·{' '}
-                <span>{providerUsed}</span>
+                <span className="break-words">{providerUsed}</span>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <button
@@ -666,69 +719,100 @@ export function FacebookAudiencePanel({
               </div>
             </div>
 
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
-                  <tr>
-                    <th className="px-4 py-2.5 w-8"></th>
-                    <th className="px-3 py-2.5 font-semibold">Account / Profile</th>
-                    <th className="px-3 py-2.5 font-semibold">Location & Segment</th>
-                    <th className="px-3 py-2.5 font-semibold">Matched Intent</th>
-                    <th className="px-3 py-2.5 font-semibold text-right">Profile</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200">
-                  {results.map((lead) => (
-                    <tr key={lead.id} className="hover:bg-slate-50">
-                      <td className="px-4 py-2.5">
+            <div className="divide-y divide-slate-200">
+              {results.map((lead) => {
+                const isMessaged = messagedIds.has(lead.id);
+                const messageUrl = getFacebookMessageUrl(lead.profileUrl);
+
+                return (
+                  <div
+                    key={lead.id}
+                    className="p-4 hover:bg-slate-50/70 transition-colors flex flex-col gap-3"
+                  >
+                    <div className="flex items-start justify-between gap-3 flex-wrap">
+                      <div className="flex items-start gap-3 min-w-0 flex-1">
                         <input
                           type="checkbox"
                           checked={selectedIds.has(lead.id)}
                           onChange={() => toggleOne(lead.id)}
-                          className="rounded border-slate-300 text-blue-700"
+                          aria-label={`Select ${lead.name}`}
+                          className="mt-1 rounded border-slate-300 text-blue-700 shrink-0"
                         />
-                      </td>
-                      <td className="px-3 py-2.5">
-                        <p className="font-semibold text-slate-900">{lead.name}</p>
-                        <p className="text-[11px] font-mono text-slate-500">{lead.handle}</p>
-                        <span className="mt-1 inline-block rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
-                          {lead.accountType}
-                        </span>
-                      </td>
-                      <td className="px-3 py-2.5 text-slate-600">
-                        <p className="font-medium text-slate-800">{lead.location}</p>
-                        <p className="text-[11px] text-slate-500">
-                          {lead.radius} · {lead.ageGroup}
-                        </p>
-                      </td>
-                      <td className="px-3 py-2.5">
-                        <p className="font-semibold text-blue-800 text-[11px]">
-                          {lead.interest}
-                        </p>
-                        <p className="text-[10px] font-medium text-emerald-700">{lead.behavior}</p>
-                        <p className="text-[11px] text-slate-500 mt-0.5">{lead.intentSummary}</p>
-                      </td>
-                      <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="font-semibold text-sm text-slate-900 break-words">
+                              {lead.name}
+                            </p>
+                            {isMessaged && (
+                              <span className="inline-flex items-center gap-1 rounded bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 shrink-0">
+                                Messaged ✓
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] font-mono text-slate-500 break-all">
+                            {lead.handle}
+                          </p>
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                            <span className="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
+                              {lead.accountType}
+                            </span>
+                            <span className="text-[11px] text-slate-600 break-words">
+                              {lead.location} ({lead.radius}) · {lead.ageGroup}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto sm:justify-end pl-7 sm:pl-0 shrink-0">
                         <a
                           href={lead.profileUrl}
                           target="_blank"
                           rel="noreferrer"
-                          className="inline-flex items-center gap-1 text-xs font-semibold text-blue-700 hover:underline"
+                          className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                         >
                           Open
                           <ExternalLink className="h-3 w-3" />
                         </a>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+                        <a
+                          href={messageUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          onClick={() => handleSendDirectMessage(lead)}
+                          className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                            isMessaged
+                              ? 'border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                              : 'bg-blue-700 text-white hover:bg-blue-800'
+                          }`}
+                        >
+                          <MessageSquare className="h-3.5 w-3.5 shrink-0" />
+                          {isMessaged ? 'Messaged ✓' : 'Send Message'}
+                        </a>
+                      </div>
+                    </div>
+
+                    <div className="pl-7 rounded-lg bg-slate-50 border border-slate-100 px-3 py-2 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
+                        <span className="font-semibold text-blue-800 break-words">
+                          {lead.interest}
+                        </span>
+                        <span className="text-slate-300">·</span>
+                        <span className="font-medium text-emerald-700 break-words">
+                          {lead.behavior}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-600 leading-relaxed break-words">
+                        {lead.intentSummary}
+                      </p>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
 
           {/* Bulk Facebook Messenger / Outreach Composer & Queue */}
-          <div className="lg:col-span-5 rounded-xl border border-slate-200 bg-white p-5 space-y-4">
-            <div className="flex items-center justify-between">
+          <div className="lg:col-span-5 min-w-0 rounded-xl border border-slate-200 bg-white p-4 sm:p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2">
               <h3 className="font-display text-sm font-bold text-slate-900">
                 Bulk Facebook DM / Outreach
               </h3>
@@ -736,7 +820,7 @@ export function FacebookAudiencePanel({
                 type="button"
                 onClick={handleAiWriteDm}
                 disabled={writingAi}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-50"
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-50 shrink-0"
               >
                 {writingAi ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -766,8 +850,8 @@ export function FacebookAudiencePanel({
               disabled={selectedIds.size === 0}
               className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-blue-700 px-4 py-2.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60"
             >
-              <Send className="h-3.5 w-3.5" />
-              Trigger Bulk Facebook Messenger / Outreach ({selectedIds.size} selected)
+              <Send className="h-3.5 w-3.5 shrink-0" />
+              <span>Send Direct Messages ({selectedIds.size} selected)</span>
             </button>
 
             {/* Bulk Facebook Messenger / Outreach Queue */}
@@ -784,7 +868,7 @@ export function FacebookAudiencePanel({
                     </p>
                   </div>
                   <span className="text-xs font-mono tabular-nums font-semibold text-slate-700">
-                    {sentCount}/{fbQueue.length} Sent
+                    {sentCount}/{fbQueue.length} Messaged ✓
                   </span>
                 </div>
 
@@ -808,7 +892,7 @@ export function FacebookAudiencePanel({
                     )}`}
                     target="_blank"
                     rel="noreferrer"
-                    className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 text-center"
                   >
                     <ExternalLink className="h-3.5 w-3.5 shrink-0" />
                     Send Targeted Lead Report to My WhatsApp
@@ -818,51 +902,64 @@ export function FacebookAudiencePanel({
                 <div className="divide-y divide-slate-200 rounded-lg border border-slate-200 max-h-80 overflow-y-auto">
                   {fbQueue.map((item) => (
                     <div key={item.id} className="p-3 space-y-2 bg-white">
-                      <div className="flex items-start justify-between gap-2">
+                      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
                         <div className="min-w-0">
-                          <p className="text-xs font-semibold text-slate-900 truncate">
+                          <p className="text-xs font-semibold text-slate-900 break-words">
                             {item.name}
                           </p>
-                          <p className="text-[11px] font-mono text-slate-500 truncate">
+                          <p className="text-[11px] font-mono text-slate-500 break-all">
                             {item.handle} · {item.accountType}
                           </p>
                         </div>
 
-                        <div className="flex items-center gap-1.5 shrink-0">
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                           <a
                             href={item.profileUrl}
                             target="_blank"
                             rel="noreferrer"
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                          >
+                            Open
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                          <a
+                            href={getFacebookMessageUrl(item.profileUrl)}
+                            target="_blank"
+                            rel="noreferrer"
                             onClick={() => {
-                              void navigator.clipboard.writeText(item.personalizedMessage);
+                              copyMessageText(item.personalizedMessage);
                               handleToggleQueueSent(item.id, true);
                               onNotify(
-                                'info',
-                                `DM copied for ${item.name}`,
-                                'Opened Facebook profile/search—paste your personalized DM directly.'
+                                'success',
+                                'Message copied! Paste & Send in Facebook/Messenger',
+                                `Personalized message ready for ${item.name}`
                               );
                             }}
-                            className="inline-flex items-center gap-1 rounded-lg bg-blue-700 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-blue-800"
+                            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition-colors ${
+                              item.sent
+                                ? 'border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                                : 'bg-blue-700 text-white hover:bg-blue-800'
+                            }`}
                           >
                             <MessageSquare className="h-3 w-3" />
-                            Open Profile / Message
+                            {item.sent ? 'Messaged ✓' : 'Send Message'}
                           </a>
                           <button
                             type="button"
                             onClick={() => handleToggleQueueSent(item.id)}
-                            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition-colors ${
+                            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-semibold transition-colors ${
                               item.sent
                                 ? 'border border-emerald-200 bg-emerald-50 text-emerald-700'
                                 : 'border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
                             }`}
+                            title="Toggle Messaged status"
                           >
                             <CheckCircle2 className="h-3 w-3" />
-                            {item.sent ? 'Sent ✓' : 'Mark Sent'}
                           </button>
                         </div>
                       </div>
 
-                      <p className="rounded bg-slate-50 border border-slate-100 px-2.5 py-1.5 text-[11px] text-slate-600 leading-relaxed">
+                      <p className="rounded bg-slate-50 border border-slate-100 px-2.5 py-1.5 text-[11px] text-slate-600 leading-relaxed break-words">
                         {item.personalizedMessage}
                       </p>
                     </div>
