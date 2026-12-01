@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import type { BusinessProfile, LeadRecord } from '../../types';
 import { apiService } from '../../services/apiService';
+import { formatFriendlyGeminiError } from '../../services/clientGeminiFallback';
 import {
   getFacebookMessageUrl,
   normalizeFacebookUrl,
@@ -255,10 +256,7 @@ export function FacebookAudiencePanel({
         );
       }
     } catch (err) {
-      const errMsg =
-        err instanceof Error
-          ? err.message
-          : 'Live Facebook search failed. Check your Gemini API Key in Settings / Environment Variables.';
+      const errMsg = formatFriendlyGeminiError(err);
       if (mode === 'replace') {
         setResults([]);
         setSelectedIds(new Set());
@@ -667,14 +665,20 @@ export function FacebookAudiencePanel({
             <AlertTriangle className="h-5 w-5 text-amber-600 shrink-0 mt-0.5" />
             <div className="min-w-0 space-y-1">
               <h3 className="font-display text-sm font-bold text-amber-950">
-                Live Facebook Search Requires a Configured Gemini API Key
+                {liveError.toLowerCase().includes('quota') ||
+                liveError.toLowerCase().includes('rate limit') ||
+                liveError.toLowerCase().includes('busy')
+                  ? 'Live Facebook Search Free-Tier Quota Temporarily Busy'
+                  : liveError.toLowerCase().includes('not configured') ||
+                    liveError.toLowerCase().includes('api key')
+                  ? 'Live Facebook Search Requires a Configured Gemini API Key'
+                  : 'Live Facebook Search Notice'}
               </h3>
               <p className="text-xs text-amber-900 break-words">{liveError}</p>
               <p className="text-xs text-amber-800">
-                To extract 100% real, live Facebook Pages &amp; Public Groups (never fictional profiles), add{' '}
-                <code className="font-mono font-semibold">VITE_GEMINI_API_KEY</code> (or server{' '}
-                <code className="font-mono font-semibold">GEMINI_API_KEY</code>) in{' '}
-                <strong>Settings &rarr; Environment Variables / Secrets</strong>. Meanwhile, open live search directly:
+                Ensure <code className="font-mono font-semibold">GEMINI_API_KEY</code> (or{' '}
+                <code className="font-mono font-semibold">VITE_GEMINI_API_KEY</code>) is set in{' '}
+                <strong>Settings &rarr; Environment Variables / Secrets</strong>, or search live Facebook Pages &amp; Groups directly below:
               </p>
             </div>
           </div>

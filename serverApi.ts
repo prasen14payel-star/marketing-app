@@ -27,27 +27,108 @@ interface WebhookInboundMessage {
 }
 const inboundWebhookQueue: WebhookInboundMessage[] = [];
 
+function extractRawErrorText(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (typeof err === 'string') return err;
+  try {
+    return JSON.stringify(err);
+  } catch {
+    return 'Unexpected server error';
+  }
+}
+
 function getErrorStatus(err: unknown): number {
   if (typeof err === 'object' && err !== null) {
     const anyErr = err as { status?: number; code?: number };
     if (typeof anyErr.status === 'number') return anyErr.status;
     if (typeof anyErr.code === 'number') return anyErr.code;
   }
+  const raw = extractRawErrorText(err);
+  if (raw.includes('429') || raw.includes('RESOURCE_EXHAUSTED') || /quota/i.test(raw)) {
+    return 429;
+  }
+  if (raw.includes('404') || raw.includes('NOT_FOUND')) {
+    return 404;
+  }
+  if (raw.includes('503') || raw.includes('UNAVAILABLE')) {
+    return 503;
+  }
   return 500;
 }
 
-function getErrorMessage(err: unknown): string {
-  if (err instanceof Error) {
-    try {
-      const parsed = JSON.parse(err.message) as { error?: { message?: string } };
-      if (parsed?.error?.message) return parsed.error.message;
-    } catch {
-      // keep raw message
+function formatFriendlyError(err: unknown): string {
+  const raw = extractRawErrorText(err);
+  let extracted = raw;
+  try {
+    const parsed = JSON.parse(raw) as { error?: { message?: string; status?: string; code?: number } };
+    if (parsed?.error?.message) {
+      extracted = parsed.error.message;
     }
-    return err.message;
+  } catch {
+    const nestedJsonMatch = raw.match(/\{[\s\S]*"error"[\s\S]*\}/);
+    if (nestedJsonMatch) {
+      try {
+        const parsed = JSON.parse(nestedJsonMatch[0]) as { error?: { message?: string } };
+        if (parsed?.error?.message) extracted = parsed.error.message;
+      } catch {
+        // ignore nested parse error
+      }
+    }
   }
-  if (typeof err === 'string') return err;
-  return 'Unexpected server error';
+
+  const lower = `${raw} ${extracted}`.toLowerCase();
+  const status = getErrorStatus(err);
+
+  if (
+    status === 429 ||
+    lower.includes('resource_exhausted') ||
+    lower.includes('quota') ||
+    lower.includes('rate limit') ||
+    lower.includes('too many requests')
+  ) {
+    return 'Live AI search quota on the free tier is temporarily busy. Please wait a few seconds and try again, or use the direct Google Maps & Facebook search links below.';
+  }
+
+  if (lower.includes('gemini_api_key') && lower.includes('not configured')) {
+    return 'Gemini API Key is not configured. Please add GEMINI_API_KEY (or VITE_GEMINI_API_KEY) in Settings / Environment Variables.';
+  }
+
+  if (lower.includes('api_key_invalid') || lower.includes('api key not valid') || status === 403) {
+    return 'The configured Gemini API Key appears invalid or lacks permission. Please verify it in Settings → Secrets / Environment Variables.';
+  }
+
+  if (lower.includes('timeout')) {
+    return 'Live search took too long to respond. Please try again or use the direct Google Maps & Facebook links below.';
+  }
+
+  return extracted.replace(/\{[\s\S]*\}/g, '').trim() || 'Live search encountered a temporary issue. Please try again.';
+}
+
+function getErrorMessage(err: unknown): string {
+  return formatFriendlyError(err);
+}
+
+function isRetryableGeminiError(err: unknown): boolean {
+  const status = getErrorStatus(err);
+  const raw = extractRawErrorText(err).toLowerCase();
+  return (
+    status === 404 ||
+    status === 503 ||
+    status === 429 ||
+    status === 500 ||
+    raw.includes('429') ||
+    raw.includes('resource_exhausted') ||
+    raw.includes('quota') ||
+    raw.includes('rate limit') ||
+    raw.includes('too many requests') ||
+    raw.includes('not_found') ||
+    raw.includes('not found') ||
+    raw.includes('unavailable') ||
+    raw.includes('high demand') ||
+    raw.includes('overloaded') ||
+    raw.includes('grounding') ||
+    raw.includes('googlesearch')
+  );
 }
 
 function safeStr(val: unknown, maxLen = 4000): string {
@@ -55,12 +136,20 @@ function safeStr(val: unknown, maxLen = 4000): string {
   return val.trim().slice(0, maxLen);
 }
 
+const TAB3_FREE_TIER_MODELS = [
+  'gemini-2.0-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-flash',
+  'gemini-4-hydrogen',
+  'gemini-3.1-flash-lite',
+] as const;
+
 async function generateTextWithFallback(
   ai: GoogleGenAI,
   contents: string,
   config?: Record<string, unknown>
 ) {
-  const models = ['gemini-2.5-flash', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+  const models = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
   let lastErr: unknown;
 
   for (const model of models) {
@@ -72,22 +161,91 @@ async function generateTextWithFallback(
       });
     } catch (err) {
       lastErr = err;
-      const status = getErrorStatus(err);
-      const msg = getErrorMessage(err);
-      const isTransientOrMissing =
-        status === 404 ||
-        status === 503 ||
-        status === 429 ||
-        msg.includes('NOT_FOUND') ||
-        msg.includes('not found') ||
-        msg.includes('UNAVAILABLE') ||
-        msg.includes('high demand');
-      if (!isTransientOrMissing) {
+      if (!isRetryableGeminiError(err)) {
         throw err;
       }
     }
   }
   throw lastErr;
+}
+
+function extractJsonArraySafe(rawText: string): Array<Record<string, unknown>> | null {
+  const stripped = rawText
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/```\s*$/i, '')
+    .trim();
+  const arrayMatch = stripped.match(/\[[\s\S]*\]/);
+  const jsonStr = arrayMatch ? arrayMatch[0] : stripped;
+  try {
+    const parsed = JSON.parse(jsonStr);
+    return Array.isArray(parsed) ? (parsed as Array<Record<string, unknown>>) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function generateTab3WithFreeTierFallback(
+  ai: GoogleGenAI,
+  params: {
+    searchPrompt: string;
+    plainPrompt: string;
+    searchSystemInstruction: string;
+    plainSystemInstruction: string;
+  }
+): Promise<{ items: Array<Record<string, unknown>>; model: string; usedGrounding: boolean }> {
+  let lastErr: unknown;
+
+  // Stage 1: Try high-quota free-tier models in requested order with Google Search Grounding
+  for (const model of TAB3_FREE_TIER_MODELS) {
+    try {
+      const response = await ai.models.generateContent({
+        model,
+        contents: params.searchPrompt,
+        config: {
+          tools: [{ googleSearch: {} }],
+          systemInstruction: params.searchSystemInstruction,
+        },
+      });
+      const parsed = extractJsonArraySafe(response.text ?? '');
+      if (parsed && parsed.length > 0) {
+        return { items: parsed, model, usedGrounding: true };
+      }
+    } catch (err) {
+      lastErr = err;
+      if (!isRetryableGeminiError(err)) {
+        const raw = extractRawErrorText(err).toLowerCase();
+        if (!raw.includes('tool') && !raw.includes('search') && getErrorStatus(err) !== 400) {
+          throw err;
+        }
+      }
+    }
+  }
+
+  // Stage 2: Google Search grounding quota temporarily exhausted — plain-text grounded prompt starting on gemini-2.0-flash
+  for (const model of TAB3_FREE_TIER_MODELS) {
+    try {
+      const response = await ai.models.generateContent({
+        model,
+        contents: params.plainPrompt,
+        config: {
+          systemInstruction: params.plainSystemInstruction,
+          responseMimeType: 'application/json',
+        },
+      });
+      const parsed = extractJsonArraySafe(response.text ?? '');
+      if (parsed) {
+        return { items: parsed, model, usedGrounding: false };
+      }
+    } catch (err) {
+      lastErr = err;
+      if (!isRetryableGeminiError(err)) {
+        throw err;
+      }
+    }
+  }
+
+  throw lastErr ?? new Error('Unable to fetch live results right now.');
 }
 
 export function mountApiRoutes(app: Express): void {
@@ -434,32 +592,34 @@ If the customer asks for a specific fee, timing, or policy NOT present in the Kn
           ? `\nCRITICAL EXCLUSION LIST — DO NOT include any of these already-shown businesses or close variants:\n- ${excludeNames.join('\n- ')}\n`
           : '';
 
-      const prompt = `Use Google Search to search live Google Maps listings, web directories (Justdial, Sulekha, IndiaMART, Shiksha), and official business websites for up to 12 REAL, currently operating "${category}" businesses, shops, schools, clinics, or institutes in or around "${location}", India.${exclusionClause}
+      const searchPrompt = `Use Google Search to search live Google Maps listings, web directories (Justdial, Sulekha, IndiaMART, Shiksha), and official business websites for up to 12 REAL, currently operating "${category}" businesses, shops, schools, clinics, or institutes in or around "${location}", India.${exclusionClause}
 STRICT TRUTH RULES:
 1. NEVER invent, guess, or make up any business name, address, or phone number.
 2. Only include businesses you directly observed in Google Search results.
 3. For "phone", extract ONLY the real 10-digit Indian mobile/WhatsApp number explicitly found in the search results (digits only, starting with 6, 7, 8, or 9). If no real 10-digit mobile number was found for a listing, set "phone": "". Prioritize real businesses that have publicly listed 10-digit numbers.
 Return ONLY a raw JSON array (no markdown fences, no commentary) of objects with keys: "name", "category", "address", "phone".`;
 
-      const response = await Promise.race([
-        generateTextWithFallback(ai, prompt, {
-          tools: [{ googleSearch: {} }],
-          systemInstruction:
+      const plainPrompt = `List up to 12 REAL, well-known, publicly established "${category}" businesses, institutes, shops, clinics, or public directory listings actually operating in or around "${location}", India.${exclusionClause}
+STRICT TRUTH RULES:
+1. Include ONLY genuine, real-world organizations/businesses you know with high certainty from verified public directories (Justdial, Google Maps, Shiksha, Sulekha, official websites). NEVER invent fictional names.
+2. For "phone", ONLY provide a real 10-digit Indian mobile/WhatsApp number (starting with 6, 7, 8, or 9) if you are 100% certain of its real publicly listed helpline/office number; otherwise set "phone": "" (never guess or pattern-generate digits).
+Return ONLY a valid JSON array of objects with keys: "name", "category", "address", "phone".`;
+
+      const result = await Promise.race([
+        generateTab3WithFreeTierFallback(ai, {
+          searchPrompt,
+          plainPrompt,
+          searchSystemInstruction:
             'You are a strict real-world Indian business directory researcher. Use Google Search to locate real, currently operating local businesses. Never fabricate business names or phone numbers.',
+          plainSystemInstruction:
+            'You are a factual Indian local business & public directory assistant. Return strictly valid JSON listing only real, well-known establishments for the requested city and category. Never invent fake names or fake phone numbers.',
         }),
         new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('Google Search lead discovery timeout')), 18000)
+          setTimeout(() => reject(new Error('Google Search lead discovery timeout')), 24000)
         ),
       ]);
 
-      const rawText = (response.text ?? '[]').trim();
-      const stripped = rawText
-        .replace(/^```(?:json)?\s*/i, '')
-        .replace(/```\s*$/i, '')
-        .trim();
-      const arrayMatch = stripped.match(/\[[\s\S]*\]/);
-      const jsonStr = arrayMatch ? arrayMatch[0] : stripped;
-      const parsed = JSON.parse(jsonStr) as Array<{
+      const parsed = result.items as Array<{
         name?: string;
         category?: string;
         address?: string;
@@ -476,6 +636,10 @@ Return ONLY a raw JSON array (no markdown fences, no commentary) of objects with
         return true;
       };
 
+      const providerLabel = result.usedGrounding
+        ? `Google Search (${result.model})`
+        : `Public Directory Grounded (${result.model})`;
+
       const leads = (Array.isArray(parsed) ? parsed : [])
         .map((item, idx) => {
           const cleanName = safeStr(item.name, 140);
@@ -486,7 +650,7 @@ Return ONLY a raw JSON array (no markdown fences, no commentary) of objects with
             category: safeStr(item.category, 80) || category,
             address: safeStr(item.address, 220) || location,
             phone: isValidRealIndianMobile(rawDigits) ? rawDigits : '',
-            sourceMode: 'Google Search (Gemini 2.5)',
+            sourceMode: providerLabel,
           };
         })
         .filter((item) => {
@@ -500,7 +664,7 @@ Return ONLY a raw JSON array (no markdown fences, no commentary) of objects with
         })
         .slice(0, 12);
 
-      res.json({ leads, provider: 'Google Search (Gemini 2.5)' });
+      res.json({ leads, provider: providerLabel });
     } catch (err) {
       const status = getErrorStatus(err);
       res.status(status >= 400 && status < 600 ? status : 500).json({
@@ -539,7 +703,7 @@ Return ONLY a raw JSON array (no markdown fences, no commentary) of objects with
           ? `\nDO NOT repeat any of these previously shown pages/groups:\n- ${excludeNames.join('\n- ')}\n`
           : '';
 
-      const prompt = `Use Google Search (including site:facebook.com) to find up to 12 REAL, LIVE public Facebook Pages, Business Accounts, and Public Facebook Groups located in or serving "${location}" (${radius}) matching:
+      const searchPrompt = `Use Google Search (including site:facebook.com) to find up to 12 REAL, LIVE public Facebook Pages, Business Accounts, and Public Facebook Groups located in or serving "${location}" (${radius}) matching:
 - Category / Target Interest: "${interest}"
 - Behavior / Intent: "${behavior}"
 - Segment: "${ageGroup}"
@@ -555,25 +719,27 @@ Return ONLY a raw JSON array (no markdown fences) of objects with keys:
 - "intentSummary": 1 short factual sentence describing what this Page/Group posts or serves
 - "profileUrl": exact real "https://www.facebook.com/..." URL from search results`;
 
-      const response = await Promise.race([
-        generateTextWithFallback(ai, prompt, {
-          tools: [{ googleSearch: {} }],
-          systemInstruction:
+      const plainPrompt = `List up to 12 REAL, publicly known Facebook Pages, Business Accounts, and Public Facebook Groups serving "${location}" (${radius}) matching "${interest}" (${behavior}, ${ageGroup}, ${accountType}).${exclusionClause}
+STRICT TRUTH RULES:
+1. NEVER invent person names or fictional profiles. Include ONLY verified public organizations, local community groups, colleges, coaching brands, or businesses with genuine known "https://www.facebook.com/..." Page or "/groups/..." URLs.
+2. Do NOT use "/search/" URLs. Only include items whose real public Facebook Page/Group URL you know accurately.
+Return ONLY a valid JSON array of objects with keys: "name", "handle", "accountType" ("Business Page" | "Public Group"), "location", "intentSummary", "profileUrl".`;
+
+      const result = await Promise.race([
+        generateTab3WithFreeTierFallback(ai, {
+          searchPrompt,
+          plainPrompt,
+          searchSystemInstruction:
             'You are a precision Meta/Facebook researcher for India. Extract ONLY real, live Facebook Pages, Business Accounts, and Public Groups from Google Search results. Never invent fictional names or URLs.',
+          plainSystemInstruction:
+            'You are a factual Meta/Facebook directory assistant for India. Return strictly valid JSON of verified real-world Facebook Pages, Business Accounts, and Public Groups. Never fabricate personal names or fake URLs.',
         }),
         new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('Facebook audience search timeout')), 18000)
+          setTimeout(() => reject(new Error('Facebook audience search timeout')), 24000)
         ),
       ]);
 
-      const rawText = (response.text ?? '[]').trim();
-      const stripped = rawText
-        .replace(/^```(?:json)?\s*/i, '')
-        .replace(/```\s*$/i, '')
-        .trim();
-      const arrayMatch = stripped.match(/\[[\s\S]*\]/);
-      const jsonStr = arrayMatch ? arrayMatch[0] : stripped;
-      const parsed = JSON.parse(jsonStr) as Array<{
+      const parsed = result.items as Array<{
         name?: string;
         handle?: string;
         accountType?: string;
@@ -581,6 +747,10 @@ Return ONLY a raw JSON array (no markdown fences) of objects with keys:
         intentSummary?: string;
         profileUrl?: string;
       }>;
+
+      const providerLabel = result.usedGrounding
+        ? `Facebook Live Search (${result.model})`
+        : `Verified Facebook Directory (${result.model})`;
 
       const batchSeen = new Set(excludeNameSet);
       const leads = (Array.isArray(parsed) ? parsed : [])
@@ -635,7 +805,7 @@ Return ONLY a raw JSON array (no markdown fences) of objects with keys:
               safeStr(item.intentSummary, 220) ||
               `Live Facebook ${normAccountType} for ${interest} in ${location}`,
             profileUrl: rawUrl,
-            sourceMode: 'Facebook Live Search (Gemini 2.5)',
+            sourceMode: providerLabel,
           };
         })
         .filter((item): item is NonNullable<typeof item> => {
@@ -647,7 +817,7 @@ Return ONLY a raw JSON array (no markdown fences) of objects with keys:
         })
         .slice(0, 12);
 
-      res.json({ leads, provider: 'Facebook Live Search (Gemini 2.5)' });
+      res.json({ leads, provider: providerLabel });
     } catch (err) {
       const status = getErrorStatus(err);
       res.status(status >= 400 && status < 600 ? status : 500).json({

@@ -4,7 +4,7 @@ import type {
   ContentLanguage,
   ContentTone,
 } from '../types';
-import { clientGeminiFallback } from './clientGeminiFallback';
+import { clientGeminiFallback, formatFriendlyGeminiError } from './clientGeminiFallback';
 import type {
   FacebookAccountTypeOption,
   FacebookAgeGroupOption,
@@ -55,10 +55,11 @@ async function postJson<T>(
 
   const data = (await res.json().catch(() => ({}))) as { error?: string } & T;
   if (!res.ok) {
+    const cleanErr = data.error ? formatFriendlyGeminiError(data.error) : `Request failed with status ${res.status}`;
     if (res.status === 404 || res.status === 405 || res.status === 503 || res.status === 502) {
-      throw new EndpointBypassedError(data.error || `Endpoint unavailable (${res.status}).`);
+      throw new EndpointBypassedError(cleanErr || `Endpoint unavailable (${res.status}).`);
     }
-    throw new Error(data.error || `Request failed with status ${res.status}`);
+    throw new Error(cleanErr);
   }
   return data;
 }
@@ -195,7 +196,7 @@ export const apiService = {
       });
     };
 
-    // 1. If VITE_GEMINI_API_KEY is configured in browser and endpoint might be static, try server first unless bypassed
+    // 1. Try server endpoint first (with generous timeout for free-tier multi-model fallback)
     let serverErr: unknown = null;
     try {
       const data = await postJson<{
@@ -208,18 +209,18 @@ export const apiService = {
           sourceMode: string;
         }>;
         provider?: string;
-      }>('/api/leads/discover', params, 20000);
+      }>('/api/leads/discover', params, 26000);
 
       const safeLeads = filterUnseen(Array.isArray(data?.leads) ? data.leads : []);
       return {
         leads: safeLeads,
-        provider: data?.provider || 'Google Search (Gemini 2.5)',
+        provider: data?.provider || 'Google Search (gemini-2.0-flash)',
       };
     } catch (err) {
       serverErr = err;
     }
 
-    // 2. Fallback to browser Gemini Google Search using VITE_GEMINI_API_KEY (never fake data)
+    // 2. Fallback to browser Gemini Google Search + plain-text grounded prompt using VITE_GEMINI_API_KEY
     if (hasBrowserGeminiKey) {
       const clientResult = await clientGeminiFallback.discoverLeads(params);
       const safeClientLeads = filterUnseen(
@@ -227,19 +228,17 @@ export const apiService = {
       );
       return {
         leads: safeClientLeads,
-        provider: clientResult.provider || 'Google Search (Gemini 2.5)',
+        provider: clientResult.provider || 'Google Search (gemini-2.0-flash)',
       };
     }
 
-    // 3. Propagate clear API / missing-key error so UI can show Settings guidance + live Google Maps / Facebook links
+    // 3. Propagate clean human-friendly error (never raw JSON 429)
     if (serverErr instanceof EndpointBypassedError) {
       throw new Error(
         'Gemini API Key is not configured for live search. Add VITE_GEMINI_API_KEY (or server GEMINI_API_KEY) in Settings / Environment Variables.'
       );
     }
-    throw serverErr instanceof Error
-      ? serverErr
-      : new Error('Unable to fetch live leads. Please check your Gemini API Key in Settings.');
+    throw new Error(formatFriendlyGeminiError(serverErr));
   },
 
   async discoverFacebookAudience(params: {
@@ -276,11 +275,11 @@ export const apiService = {
       const data = await postJson<{
         leads?: FacebookAudienceLead[];
         provider?: string;
-      }>('/api/leads/facebook-audience', params, 20000);
+      }>('/api/leads/facebook-audience', params, 26000);
       const safeLeads = filterUnseen(Array.isArray(data?.leads) ? data.leads : []);
       return {
         leads: safeLeads,
-        provider: data?.provider || 'Facebook Live Search (Gemini 2.5)',
+        provider: data?.provider || 'Facebook Live Search (gemini-2.0-flash)',
       };
     } catch (err) {
       serverErr = err;
@@ -291,7 +290,7 @@ export const apiService = {
       const safeClient = filterUnseen(Array.isArray(clientRes?.leads) ? clientRes.leads : []);
       return {
         leads: safeClient,
-        provider: clientRes.provider || 'Facebook Live Search (Gemini 2.5)',
+        provider: clientRes.provider || 'Facebook Live Search (gemini-2.0-flash)',
       };
     }
 
@@ -300,9 +299,7 @@ export const apiService = {
         'Gemini API Key is not configured for live search. Add VITE_GEMINI_API_KEY (or server GEMINI_API_KEY) in Settings / Environment Variables.'
       );
     }
-    throw serverErr instanceof Error
-      ? serverErr
-      : new Error('Unable to fetch live Facebook Pages & Groups. Please check your Gemini API Key in Settings.');
+    throw new Error(formatFriendlyGeminiError(serverErr));
   },
 
   async publishSocialPost(params: {
