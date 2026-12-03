@@ -2,7 +2,35 @@ import type {
   CommercialSceneRole,
   CommercialSceneSlide,
   RealisticAdCastTheme,
+  VideoVisualStyle,
 } from '../types';
+
+export const VIDEO_STYLE_OPTIONS: ReadonlyArray<{
+  id: VideoVisualStyle;
+  label: string;
+  description: string;
+}> = [
+  {
+    id: 'cinematic-full-frame',
+    label: 'Cinematic Full-Frame Commercial',
+    description: 'Bright 100% full-screen visuals with sleek TV lower-third caption bar & smooth zoom/pan',
+  },
+  {
+    id: 'split-screen-storyteller',
+    label: 'Split-Screen Storyteller',
+    description: '65% crisp bright visual stage + 35% vibrant solid brand card with kinetic text & stickers',
+  },
+  {
+    id: 'reels-pop-cut',
+    label: 'Dynamic Reels / Shorts Pop-Cut',
+    description: 'Fast snap zoom-in cuts, floating white/gold pill captions, offer stamp & story progress bars',
+  },
+  {
+    id: 'floating-3d-showcase',
+    label: '3D Floating Showcase Frame',
+    description: 'Colorful blurred backdrop with tilted foreground photo/video cards sliding across 4 scenes',
+  },
+];
 
 export const AD_CAST_THEME_OPTIONS: ReadonlyArray<{
   id: RealisticAdCastTheme;
@@ -87,7 +115,7 @@ export function buildCommercialSceneSpecs(params: {
     ? `Additional User Direction (follow faithfully; interpret English/Bengali/Hindi accurately): ${customPrompt.trim()}.`
     : '';
 
-  const basePhotoRules = `Authentic photorealistic Indian commercial advertising photography, natural daylight and cinematic depth of field, 35mm/50mm DSLR cinema lens, natural realistic expressions and skin tones, crisp Indian architectural/interior details, zero text overlays, zero watermarks, Variation #${variationSeed}.`;
+  const basePhotoRules = `Bright, vivid, sunlit, high-contrast full-frame Indian commercial advertising photography, clean luminous colors, natural daylight and shallow depth of field, 35mm/50mm DSLR cinema lens, expressive realistic faces and crisp details, zero dark muddy wash, zero text overlays, zero watermarks, Variation #${variationSeed}.`;
 
   switch (adCastTheme) {
     case 'teacher-classroom':

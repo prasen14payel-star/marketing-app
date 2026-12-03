@@ -23,13 +23,15 @@ import type {
   GeneratedAsset,
   MediaFormat,
   RealisticAdCastTheme,
+  VideoVisualStyle,
 } from '../../types';
 import { apiService } from '../../services/apiService';
 import {
   AD_CAST_THEME_OPTIONS,
-  getDefaultCommercialScenes,
+  VIDEO_STYLE_OPTIONS,
 } from '../../services/commercialScenes';
 import { generateDynamicPromptBackdrop } from '../../services/dynamicBackdropGenerator';
+import { buildFourIllustratedCommercialScenes } from '../../services/illustratedSceneGenerator';
 import { storageService } from '../../services/storageService';
 import { BrandOverlayCanvas } from '../BrandOverlayCanvas';
 import { PromoVideoCanvas } from '../PromoVideoCanvas';
@@ -112,12 +114,17 @@ export function ContentStudioTab({
     const existing = storageService.getAssets(business.id);
     return existing[0]?.videoDurationSeconds ?? 15;
   });
+  const [videoStyle, setVideoStyle] = useState<VideoVisualStyle>(() => {
+    const existing = storageService.getAssets(business.id);
+    return existing[0]?.videoStyle ?? 'cinematic-full-frame';
+  });
   const [enhancements, setEnhancements] = useState<CreativeEnhancements>(() => ({
     ...DEFAULT_CREATIVE_ENHANCEMENTS,
     websiteHandle: business.websiteUrl
       ? business.websiteUrl.replace(/^https?:\/\//i, '').replace(/\/$/, '')
       : '',
     videoDurationSeconds: 15,
+    videoStyle: 'cinematic-full-frame',
   }));
 
   const [generationSeed, setGenerationSeed] = useState<number>(() => Date.now());
@@ -143,16 +150,21 @@ export function ContentStudioTab({
   });
 
   const [videoScenes, setVideoScenes] = useState<CommercialSceneSlide[]>(() => {
-    const savedScenes = storageService.getAssets(business.id)[0]?.sceneImages;
-    if (Array.isArray(savedScenes) && savedScenes.length >= 2) {
-      return savedScenes;
+    const existing = storageService.getAssets(business.id)[0];
+    const savedScenes = existing?.sceneImages;
+    if (Array.isArray(savedScenes) && savedScenes.length >= 4) {
+      const uniqueUrls = new Set(savedScenes.map((s) => s.imageUrl).filter(Boolean));
+      if (uniqueUrls.size >= 4) {
+        return savedScenes;
+      }
     }
-    return getDefaultCommercialScenes({
+    return buildFourIllustratedCommercialScenes({
       topic: 'ADCA & Tally Prime New Batch Admissions Open with Free Demo Class',
       businessName: business.name,
       category: business.category,
-      tone: 'Exciting',
-      adCastTheme: 'all-in-one',
+      brandColor: business.brandColor,
+      adCastTheme: existing?.adCastTheme ?? 'all-in-one',
+      aspectRatio: DEFAULT_CREATIVE_ENHANCEMENTS.aspectRatio,
       variationSeed: 101,
     });
   });
@@ -170,17 +182,25 @@ export function ContentStudioTab({
     setEnhancements((prev) => ({ ...prev, videoDurationSeconds: clamped }));
   }
 
+  function handleVideoStyleChange(nextStyle: VideoVisualStyle) {
+    setVideoStyle(nextStyle);
+    setEnhancements((prev) => ({ ...prev, videoStyle: nextStyle }));
+  }
+
   function handleCastThemeChange(nextTheme: RealisticAdCastTheme) {
+    const nextSeed = Date.now();
     setAdCastTheme(nextTheme);
+    setGenerationSeed(nextSeed);
     setVideoScenes(
-      getDefaultCommercialScenes({
+      buildFourIllustratedCommercialScenes({
         topic: topic.trim() || business.name,
         customPrompt: customPrompt.trim(),
         businessName: business.name,
         category: business.category,
-        tone,
+        brandColor: business.brandColor,
         adCastTheme: nextTheme,
-        variationSeed: generationSeed,
+        aspectRatio: enhancements.aspectRatio,
+        variationSeed: nextSeed,
       })
     );
   }
@@ -256,6 +276,7 @@ export function ContentStudioTab({
               businessName: business.name,
               category: business.category,
               tone,
+              brandColor: business.brandColor,
               adCastTheme,
               aspectRatio: enhancements.aspectRatio,
             })
@@ -352,6 +373,7 @@ export function ContentStudioTab({
         format,
         videoDurationSeconds:
           format === 'Short Promo Video' ? videoDurationSeconds : undefined,
+        videoStyle: format === 'Short Promo Video' ? videoStyle : undefined,
         captions: generatedCaptions,
         imageUrl: finalPoster,
         sceneImages: format === 'Short Promo Video' ? finalScenes : undefined,
@@ -387,6 +409,7 @@ export function ContentStudioTab({
           businessName: business.name,
           category: business.category,
           tone,
+          brandColor: business.brandColor,
           adCastTheme,
           aspectRatio: enhancements.aspectRatio,
         });
@@ -699,6 +722,35 @@ export function ContentStudioTab({
                 />
               </div>
             </div>
+
+            {/* Video Visual Style Selector */}
+            <div className="pt-2 space-y-2">
+              <div className="text-xs font-bold text-slate-900">
+                Video Canvas Style (Visible Layout Variation)
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                {VIDEO_STYLE_OPTIONS.map((opt) => {
+                  const active = videoStyle === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => handleVideoStyleChange(opt.id)}
+                      className={`rounded-lg border p-2.5 text-left transition-colors ${
+                        active
+                          ? 'border-blue-700 bg-blue-50 text-blue-950 ring-1 ring-blue-700/20'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="text-xs font-bold leading-snug">{opt.label}</div>
+                      <div className="mt-1 text-[11px] text-slate-500 leading-snug">
+                        {opt.description}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           </div>
         )}
 
@@ -951,6 +1003,9 @@ export function ContentStudioTab({
             business={business}
             imageUrl={posterImageUrl}
             scenes={videoScenes}
+            adCastTheme={adCastTheme}
+            videoStyle={videoStyle}
+            onVideoStyleChange={handleVideoStyleChange}
             headline={activeCaption?.headline || topic}
             bullets={
               activeCaption?.bullets ?? [

@@ -6,7 +6,6 @@ import type {
   ContentTone,
   RealisticAdCastTheme,
 } from '../types';
-import { getDefaultCommercialScenes } from './commercialScenes';
 import { clientGeminiFallback, formatFriendlyGeminiError } from './clientGeminiFallback';
 import type {
   FacebookAccountTypeOption,
@@ -132,6 +131,7 @@ export const apiService = {
     businessName: string;
     category: string;
     tone: string;
+    brandColor?: string;
     adCastTheme?: RealisticAdCastTheme;
     aspectRatio?: '1:1' | '3:4' | '4:3' | '9:16' | '16:9';
   }): Promise<{
@@ -139,6 +139,57 @@ export const apiService = {
     aiGeneratedCount: number;
     warning?: string;
   }> {
+    const seed = params.variationSeed || Date.now();
+    const theme = params.adCastTheme || 'all-in-one';
+    const ratio = params.aspectRatio === '1:1' ? '1:1' : '9:16';
+
+    const hydrateDistinctFallbacks = async (
+      rawScenes: CommercialSceneSlide[]
+    ): Promise<CommercialSceneSlide[]> => {
+      const { generateDistinctIllustratedScene } = await import(
+        './illustratedSceneGenerator'
+      );
+      const specs = (await import('./commercialScenes')).buildCommercialSceneSpecs({
+        topic: params.topic,
+        customPrompt: params.customPrompt,
+        businessName: params.businessName,
+        category: params.category,
+        tone: params.tone,
+        adCastTheme: theme,
+        variationSeed: seed,
+      });
+
+      const base = rawScenes.length >= 4 ? rawScenes : specs.map((sp) => ({
+        sceneNumber: sp.sceneNumber,
+        role: sp.role,
+        title: sp.title,
+        lowerThirdCaption: sp.defaultCaption,
+        imageUrl: '',
+        sourceType: 'studio-photo' as const,
+      }));
+
+      return base.map((sc, idx) => {
+        if (sc.sourceType === 'ai' && sc.imageUrl) {
+          return sc;
+        }
+        const illusUrl = generateDistinctIllustratedScene({
+          sceneNumber: sc.sceneNumber || idx + 1,
+          role: sc.role,
+          adCastTheme: theme,
+          topic: params.topic,
+          customPrompt: params.customPrompt,
+          brandColor: params.brandColor,
+          aspectRatio: ratio,
+          variationSeed: seed,
+        });
+        return {
+          ...sc,
+          imageUrl: illusUrl || sc.imageUrl,
+          sourceType: 'studio-photo',
+        };
+      });
+    };
+
     try {
       const data = await postJson<{
         scenes?: CommercialSceneSlide[];
@@ -147,7 +198,7 @@ export const apiService = {
       }>('/api/ai/video-scenes', params, 45000);
       if (Array.isArray(data?.scenes) && data.scenes.length > 0) {
         return {
-          scenes: data.scenes,
+          scenes: await hydrateDistinctFallbacks(data.scenes),
           aiGeneratedCount: Number(data.aiGeneratedCount ?? 0),
           warning: data.warning,
         };
@@ -155,29 +206,34 @@ export const apiService = {
     } catch (err) {
       if (shouldFallback(err)) {
         try {
-          return await clientGeminiFallback.generateVideoScenes(params);
+          const clientRes = await clientGeminiFallback.generateVideoScenes(params);
+          return {
+            scenes: await hydrateDistinctFallbacks(clientRes.scenes),
+            aiGeneratedCount: clientRes.aiGeneratedCount,
+            warning: clientRes.warning,
+          };
         } catch (clientErr) {
           return {
-            scenes: getDefaultCommercialScenes(params),
+            scenes: await hydrateDistinctFallbacks([]),
             aiGeneratedCount: 0,
             warning:
               clientErr instanceof Error
                 ? clientErr.message
-                : 'Loaded built-in studio commercial scenes.',
+                : 'Generated 4 distinct bright studio scenes.',
           };
         }
       }
       return {
-        scenes: getDefaultCommercialScenes(params),
+        scenes: await hydrateDistinctFallbacks([]),
         aiGeneratedCount: 0,
         warning:
           err instanceof Error
             ? err.message
-            : 'Loaded built-in studio commercial scenes.',
+            : 'Generated 4 distinct bright studio scenes.',
       };
     }
     return {
-      scenes: getDefaultCommercialScenes(params),
+      scenes: await hydrateDistinctFallbacks([]),
       aiGeneratedCount: 0,
     };
   },

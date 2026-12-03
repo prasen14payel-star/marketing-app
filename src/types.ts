@@ -25,6 +25,12 @@ export type VideoMusicMood =
   | 'Modern Tech'
   | 'Mute';
 
+export type VideoVisualStyle =
+  | 'cinematic-full-frame'
+  | 'split-screen-storyteller'
+  | 'reels-pop-cut'
+  | 'floating-3d-showcase';
+
 export type RealisticAdCastTheme =
   | 'all-in-one'
   | 'teacher-classroom'
@@ -65,6 +71,7 @@ export interface CreativeEnhancements {
   aspectRatio: CreativeFormatRatio;
   musicMood: VideoMusicMood;
   videoDurationSeconds?: number;
+  videoStyle?: VideoVisualStyle;
 }
 
 export type DashboardTab =
@@ -120,6 +127,7 @@ export interface GeneratedAsset {
   tone: ContentTone;
   format: MediaFormat;
   videoDurationSeconds?: number;
+  videoStyle?: VideoVisualStyle;
   captions: CaptionVariation[];
   imageUrl?: string;
   sceneImages?: CommercialSceneSlide[];

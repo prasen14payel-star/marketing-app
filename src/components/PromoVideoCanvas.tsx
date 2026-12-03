@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Download,
   Film,
+  Layers,
   Pause,
   Play,
   RotateCcw,
@@ -15,9 +16,16 @@ import type {
   CommercialSceneSlide,
   CreativeEnhancements,
   CreativeFormatRatio,
+  RealisticAdCastTheme,
   VideoMusicMood,
+  VideoVisualStyle,
 } from '../types';
+import { VIDEO_STYLE_OPTIONS } from '../services/commercialScenes';
 import { derivePromptTheme } from '../services/dynamicBackdropGenerator';
+import {
+  buildFourIllustratedCommercialScenes,
+  generateDistinctIllustratedScene,
+} from '../services/illustratedSceneGenerator';
 import { startSynthAudio, type SynthSessionHandle } from '../services/synthAudioService';
 import { JIT_DEFAULT_LOGO_URL } from '../services/storageService';
 
@@ -46,142 +54,63 @@ const MOTION_ROTATION: ReadonlyArray<Exclude<CameraMotionMode, 'auto'>> = [
   'dynamic-parallax',
 ];
 
-type SceneKind = 'hook' | 'story' | 'highlights' | 'trust' | 'cta';
-
 interface SceneSegment {
-  kind: SceneKind;
-  sceneIdx: number; // maps to 0..3 commercial scene photo
+  sceneIdx: number;
   kicker: string;
   label: string;
   start: number;
   end: number;
 }
 
-function getCommercialTimeline(
-  durationSeconds: number,
-  hasFourScenes: boolean
-): SceneSegment[] {
-  if (hasFourScenes) {
-    return [
-      {
-        kind: 'hook',
-        sceneIdx: 0,
-        kicker: 'Scene 1 · Hook',
-        label: 'Everyday Utility & Setup',
-        start: 0,
-        end: 0.23,
-      },
-      {
-        kind: 'story',
-        sceneIdx: 1,
-        kicker: 'Scene 2 · Moment',
-        label: 'Human & Mascot Reaction',
-        start: 0.23,
-        end: 0.48,
-      },
-      {
-        kind: 'highlights',
-        sceneIdx: 2,
-        kicker: 'Scene 3 · Solution',
-        label: 'Teacher & Live Classroom',
-        start: 0.48,
-        end: 0.74,
-      },
-      {
-        kind: 'cta',
-        sceneIdx: 3,
-        kicker: 'Scene 4 · Success & Outro',
-        label: 'Achiever & Brand End-Card',
-        start: 0.74,
-        end: 1,
-      },
-    ];
-  }
+const FOUR_SCENE_SEGMENTS: ReadonlyArray<SceneSegment> = [
+  {
+    sceneIdx: 0,
+    kicker: 'Scene 1 · Hook',
+    label: 'Everyday Utility & Setup',
+    start: 0,
+    end: 0.24,
+  },
+  {
+    sceneIdx: 1,
+    kicker: 'Scene 2 · Moment',
+    label: 'Human & Mascot Reaction',
+    start: 0.24,
+    end: 0.49,
+  },
+  {
+    sceneIdx: 2,
+    kicker: 'Scene 3 · Solution',
+    label: 'Teacher & Live Classroom',
+    start: 0.49,
+    end: 0.74,
+  },
+  {
+    sceneIdx: 3,
+    kicker: 'Scene 4 · Success & Outro',
+    label: 'Achiever & Brand End-Card',
+    start: 0.74,
+    end: 1,
+  },
+];
 
-  if (durationSeconds <= 7) {
-    return [
-      { kind: 'hook', sceneIdx: 0, kicker: 'Scene 1', label: 'Opening Hook', start: 0, end: 0.34 },
-      {
-        kind: 'highlights',
-        sceneIdx: 0,
-        kicker: 'Scene 2',
-        label: 'Key Highlights',
-        start: 0.34,
-        end: 0.68,
-      },
-      { kind: 'cta', sceneIdx: 0, kicker: 'Scene 3', label: 'Call To Action', start: 0.68, end: 1 },
-    ];
-  }
-  if (durationSeconds <= 24) {
-    return [
-      { kind: 'hook', sceneIdx: 0, kicker: 'Scene 1', label: 'Opening Hook', start: 0, end: 0.24 },
-      {
-        kind: 'story',
-        sceneIdx: 0,
-        kicker: 'Scene 2',
-        label: 'Offer & Showcase',
-        start: 0.24,
-        end: 0.52,
-      },
-      {
-        kind: 'highlights',
-        sceneIdx: 0,
-        kicker: 'Scene 3',
-        label: 'Key Highlights',
-        start: 0.52,
-        end: 0.78,
-      },
-      {
-        kind: 'cta',
-        sceneIdx: 0,
-        kicker: 'Scene 4',
-        label: 'High-Impact CTA',
-        start: 0.78,
-        end: 1,
-      },
-    ];
-  }
-  return [
-    {
-      kind: 'hook',
-      sceneIdx: 0,
-      kicker: 'Scene 1',
-      label: 'Brand Intro & Hook',
-      start: 0,
-      end: 0.18,
-    },
-    {
-      kind: 'story',
-      sceneIdx: 0,
-      kicker: 'Scene 2',
-      label: 'Story & Offer Value',
-      start: 0.18,
-      end: 0.38,
-    },
-    {
-      kind: 'highlights',
-      sceneIdx: 0,
-      kicker: 'Scene 3',
-      label: 'Key Highlights',
-      start: 0.38,
-      end: 0.62,
-    },
-    { kind: 'trust', sceneIdx: 0, kicker: 'Scene 4', label: 'Why Choose Us', start: 0.62, end: 0.82 },
-    {
-      kind: 'cta',
-      sceneIdx: 0,
-      kicker: 'Scene 5',
-      label: 'Urgent CTA Finale',
-      start: 0.82,
-      end: 1,
-    },
-  ];
+function darkenHex(hex: string, factor = 0.45): string {
+  const clean = hex.replace('#', '');
+  if (!/^[0-9a-f]{6}$/i.test(clean)) return '#0f172a';
+  const r = Math.max(0, Math.round(parseInt(clean.slice(0, 2), 16) * factor));
+  const g = Math.max(0, Math.round(parseInt(clean.slice(2, 4), 16) * factor));
+  const b = Math.max(0, Math.round(parseInt(clean.slice(4, 6), 16) * factor));
+  return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b
+    .toString(16)
+    .padStart(2, '0')}`;
 }
 
 interface PromoVideoCanvasProps {
   business: BusinessProfile;
   imageUrl: string;
   scenes?: CommercialSceneSlide[];
+  adCastTheme?: RealisticAdCastTheme;
+  videoStyle?: VideoVisualStyle;
+  onVideoStyleChange?: (style: VideoVisualStyle) => void;
   headline: string;
   bullets: string[];
   cta: string;
@@ -198,6 +127,9 @@ export function PromoVideoCanvas({
   business,
   imageUrl,
   scenes,
+  adCastTheme = 'all-in-one',
+  videoStyle,
+  onVideoStyleChange,
   headline,
   bullets,
   cta,
@@ -210,8 +142,7 @@ export function PromoVideoCanvas({
   onShuffleMotion,
 }: PromoVideoCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const bgImageRef = useRef<HTMLImageElement | null>(null);
-  const sceneImagesRef = useRef<Array<HTMLImageElement | null>>([null, null, null, null]);
+  const sceneUrlCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
   const logoImageRef = useRef<HTMLImageElement | null>(null);
   const featureImageRef = useRef<HTMLImageElement | null>(null);
   const previewAudioRef = useRef<SynthSessionHandle | null>(null);
@@ -231,6 +162,21 @@ export function PromoVideoCanvas({
   const [progressDisplay, setProgressDisplay] = useState(0);
   const [localSeed, setLocalSeed] = useState<number>(generationSeed || 101);
   const [motionOverride, setMotionOverride] = useState<CameraMotionMode>('auto');
+  const [internalStyle, setInternalStyle] = useState<VideoVisualStyle>(
+    videoStyle || enhancements?.videoStyle || 'cinematic-full-frame'
+  );
+  const [, setImagesLoadedTick] = useState(0);
+
+  const activeStyle: VideoVisualStyle =
+    videoStyle || enhancements?.videoStyle || internalStyle;
+
+  useEffect(() => {
+    if (videoStyle) {
+      setInternalStyle(videoStyle);
+    } else if (enhancements?.videoStyle) {
+      setInternalStyle(enhancements.videoStyle);
+    }
+  }, [videoStyle, enhancements?.videoStyle]);
 
   const isPlayingRef = useRef(isPlaying);
   const isRecordingRef = useRef(isRecording);
@@ -267,12 +213,61 @@ export function PromoVideoCanvas({
   const activeMood: VideoMusicMood = enhancements?.musicMood || 'Upbeat Corporate';
   const W = 1080;
   const H = activeRatio === '9:16' ? 1920 : 1080;
-  const hasMultiSceneMode = Boolean(scenes && scenes.length >= 2);
 
-  const sceneTimeline = useMemo(
-    () => getCommercialTimeline(safeDuration, hasMultiSceneMode),
-    [safeDuration, hasMultiSceneMode]
-  );
+  // Guarantee 4 completely distinct scene visuals even if scenes prop is omitted or has duplicate URLs
+  const effectiveScenes = useMemo<CommercialSceneSlide[]>(() => {
+    const fallbackFour = buildFourIllustratedCommercialScenes({
+      topic: headline || business.name,
+      customPrompt,
+      businessName: business.name,
+      category: business.category,
+      brandColor: business.brandColor,
+      adCastTheme,
+      aspectRatio: activeRatio,
+      variationSeed: localSeed,
+    });
+
+    if (!scenes || scenes.length === 0) {
+      return fallbackFour;
+    }
+
+    const seenUrls = new Set<string>();
+    return [0, 1, 2, 3].map((idx) => {
+      const provided = scenes[idx];
+      const baseFallback = fallbackFour[idx];
+      if (provided && provided.imageUrl && !seenUrls.has(provided.imageUrl)) {
+        seenUrls.add(provided.imageUrl);
+        return provided;
+      }
+      // Replace duplicate or missing image slot with unique procedural illustrated visual
+      const freshUrl = generateDistinctIllustratedScene({
+        sceneNumber: idx + 1,
+        role: baseFallback.role,
+        adCastTheme,
+        topic: headline || business.name,
+        customPrompt,
+        brandColor: business.brandColor,
+        aspectRatio: activeRatio,
+        variationSeed: localSeed + idx * 31,
+      });
+      seenUrls.add(freshUrl);
+      return {
+        ...baseFallback,
+        ...(provided || {}),
+        imageUrl: freshUrl || baseFallback.imageUrl,
+      };
+    });
+  }, [
+    scenes,
+    headline,
+    business.name,
+    business.category,
+    business.brandColor,
+    customPrompt,
+    adCastTheme,
+    activeRatio,
+    localSeed,
+  ]);
 
   const promptTheme = useMemo(
     () =>
@@ -302,37 +297,22 @@ export function PromoVideoCanvas({
     };
   }, []);
 
+  // Preload all 4 distinct scene images + optional poster imageUrl into cache keyed by exact URL
   useEffect(() => {
-    bgImageRef.current = null;
-    if (imageUrl) {
+    const urls = effectiveScenes.map((s) => s.imageUrl).filter(Boolean);
+    if (imageUrl) urls.push(imageUrl);
+
+    urls.forEach((url) => {
+      if (sceneUrlCacheRef.current.has(url)) return;
       const img = new Image();
       img.crossOrigin = 'anonymous';
       img.onload = () => {
-        bgImageRef.current = img;
+        sceneUrlCacheRef.current.set(url, img);
+        setImagesLoadedTick((n) => n + 1);
       };
-      img.src = imageUrl;
-    }
-  }, [imageUrl]);
-
-  // Preload 4 commercial scene images cleanly
-  useEffect(() => {
-    if (!scenes || scenes.length === 0) {
-      sceneImagesRef.current = [null, null, null, null];
-      return;
-    }
-    const slots: Array<HTMLImageElement | null> = [null, null, null, null];
-    sceneImagesRef.current = slots;
-
-    scenes.slice(0, 4).forEach((slide, idx) => {
-      if (!slide?.imageUrl) return;
-      const img = new Image();
-      img.crossOrigin = 'anonymous';
-      img.onload = () => {
-        sceneImagesRef.current[idx] = img;
-      };
-      img.src = slide.imageUrl;
+      img.src = url;
     });
-  }, [scenes]);
+  }, [effectiveScenes, imageUrl]);
 
   useEffect(() => {
     logoImageRef.current = null;
@@ -436,7 +416,7 @@ export function PromoVideoCanvas({
       accentA: string,
       accentB: string
     ) {
-      const popT = Math.min(1, (elapsedMs % DURATION_MS) / 520);
+      const popT = Math.min(1, (elapsedMs % DURATION_MS) / 480);
       const bounceScale =
         popT < 0.7 ? (popT / 0.7) * 1.14 : 1.14 - ((popT - 0.7) / 0.3) * 0.14;
       const idleWiggle = Math.sin(elapsedMs * 0.0045) * 0.04;
@@ -447,11 +427,11 @@ export function PromoVideoCanvas({
       context.rotate(-0.12 + idleWiggle);
 
       const points = 16;
-      const outerR = 104;
-      const innerR = 85;
-      context.shadowColor = 'rgba(0, 0, 0, 0.5)';
-      context.shadowBlur = 22;
-      context.shadowOffsetY = 8;
+      const outerR = 96;
+      const innerR = 78;
+      context.shadowColor = 'rgba(0, 0, 0, 0.35)';
+      context.shadowBlur = 18;
+      context.shadowOffsetY = 6;
 
       context.beginPath();
       for (let i = 0; i < points * 2; i++) {
@@ -482,15 +462,15 @@ export function PromoVideoCanvas({
       context.textBaseline = 'middle';
       const words = label.trim().toUpperCase().split(/\s+/);
       if (words.length >= 2 && label.length > 9) {
-        context.font = '800 22px "Plus Jakarta Sans", sans-serif';
+        context.font = '800 20px "Plus Jakarta Sans", sans-serif';
         const mid = Math.ceil(words.length / 2);
-        context.fillText(words.slice(0, mid).join(' '), 0, -13);
-        context.fillText(words.slice(mid).join(' '), 0, 14);
+        context.fillText(words.slice(0, mid).join(' '), 0, -12);
+        context.fillText(words.slice(mid).join(' '), 0, 13);
       } else {
         context.font =
           label.length > 9
-            ? '800 21px "Plus Jakarta Sans", sans-serif'
-            : '800 26px "Plus Jakarta Sans", sans-serif';
+            ? '800 19px "Plus Jakarta Sans", sans-serif'
+            : '800 24px "Plus Jakarta Sans", sans-serif';
         context.fillText(label.toUpperCase(), 0, 0);
       }
       context.restore();
@@ -500,51 +480,66 @@ export function PromoVideoCanvas({
       mode: Exclude<CameraMotionMode, 'auto'>,
       localT: number,
       elapsedMs: number,
-      seedVal: number
+      seedVal: number,
+      snapPop = false
     ) {
       const dir = seedVal % 2 === 0 ? 1 : -1;
-      // Subtle realistic handheld / gimbal micro-breathing
-      const driftX = Math.sin(elapsedMs * 0.0017) * 6;
+      const driftX = Math.sin(elapsedMs * 0.0017) * 5;
       const driftY = Math.cos(elapsedMs * 0.0013) * 4;
+
+      if (snapPop) {
+        // Fast punchy Reels/Shorts pop cut zoom-in ease-out
+        const snapT = Math.min(1, localT / 0.18);
+        const snapScale = 1.18 - snapT * 0.15 + localT * 0.04;
+        return {
+          zoom: snapScale,
+          panX: (0.5 - localT) * 28 * dir + driftX,
+          panY: driftY,
+        };
+      }
 
       switch (mode) {
         case 'ken-burns-out':
           return {
-            zoom: 1.15 - localT * 0.13,
+            zoom: 1.14 - localT * 0.12,
             panX: (localT - 0.5) * 16 * dir + driftX,
             panY: (localT - 0.5) * 10 + driftY,
           };
         case 'pan-horizontal':
           return {
-            zoom: 1.14,
-            panX: (0.5 - localT) * 76 * dir + driftX * 0.6,
+            zoom: 1.12,
+            panX: (0.5 - localT) * 68 * dir + driftX * 0.5,
             panY: driftY,
           };
         case 'rack-focus-drift':
           return {
-            zoom: 1.07 + Math.sin(localT * Math.PI) * 0.07,
-            panX: Math.sin(localT * Math.PI) * 18 * dir + driftX,
-            panY: Math.cos(localT * Math.PI) * 14 + driftY,
+            zoom: 1.06 + Math.sin(localT * Math.PI) * 0.07,
+            panX: Math.sin(localT * Math.PI) * 16 * dir + driftX,
+            panY: Math.cos(localT * Math.PI) * 12 + driftY,
           };
         case 'dynamic-parallax':
           return {
-            zoom: 1.08 + Math.sin(localT * Math.PI) * 0.08,
-            panX: Math.cos(localT * Math.PI) * 28 * dir + driftX,
-            panY: Math.sin(localT * Math.PI * 0.8) * 22 + driftY,
+            zoom: 1.07 + Math.sin(localT * Math.PI) * 0.07,
+            panX: Math.cos(localT * Math.PI) * 24 * dir + driftX,
+            panY: Math.sin(localT * Math.PI * 0.8) * 18 + driftY,
           };
         case 'gimbal-push':
         default:
           return {
-            zoom: 1.01 + localT * 0.14,
-            panX: (localT - 0.5) * 18 * dir + driftX,
-            panY: (0.5 - localT) * 12 + driftY,
+            zoom: 1.0 + localT * 0.12,
+            panX: (localT - 0.5) * 14 * dir + driftX,
+            panY: (0.5 - localT) * 10 + driftY,
           };
       }
     }
 
-    function drawCoverPhoto(
+    function drawCoverIntoBox(
       context: CanvasRenderingContext2D,
       img: HTMLImageElement | null,
+      bx: number,
+      by: number,
+      bw: number,
+      bh: number,
       zoom: number,
       panX: number,
       panY: number,
@@ -553,10 +548,211 @@ export function PromoVideoCanvas({
       if (!img) return;
       context.save();
       context.globalAlpha = alpha;
-      const scale = Math.max(W / img.width, H / img.height) * zoom;
+      context.beginPath();
+      context.rect(bx, by, bw, bh);
+      context.clip();
+      const scale = Math.max(bw / img.width, bh / img.height) * zoom;
       const dw = img.width * scale;
       const dh = img.height * scale;
-      context.drawImage(img, (W - dw) / 2 + panX, (H - dh) / 2 + panY, dw, dh);
+      context.drawImage(img, bx + (bw - dw) / 2 + panX, by + (bh - dh) / 2 + panY, dw, dh);
+      context.restore();
+    }
+
+    function drawTopSegmentedBars(
+      context: CanvasRenderingContext2D,
+      t: number,
+      activeSceneIndex: number,
+      pad: number,
+      accent: string
+    ) {
+      const barW = W - pad * 2;
+      const segGap = 8;
+      const totalGaps = (FOUR_SCENE_SEGMENTS.length - 1) * segGap;
+      const usableBarW = barW - totalGaps;
+      let cursorX = pad;
+      for (let i = 0; i < FOUR_SCENE_SEGMENTS.length; i++) {
+        const seg = FOUR_SCENE_SEGMENTS[i];
+        const segW = usableBarW * (seg.end - seg.start);
+        context.fillStyle = 'rgba(255,255,255,0.42)';
+        context.beginPath();
+        context.roundRect(cursorX, 26, segW, 8, 4);
+        context.fill();
+
+        const segFill =
+          t >= seg.end ? 1 : t <= seg.start ? 0 : (t - seg.start) / (seg.end - seg.start);
+        if (segFill > 0) {
+          context.fillStyle = i === activeSceneIndex ? accent : '#ffffff';
+          context.beginPath();
+          context.roundRect(cursorX, 26, Math.max(4, segW * segFill), 8, 4);
+          context.fill();
+        }
+        cursorX += segW + segGap;
+      }
+    }
+
+    function drawFloatingBrandPill(
+      context: CanvasRenderingContext2D,
+      pad: number,
+      yPos: number
+    ) {
+      const pillH = 74;
+      const textW = Math.min(440, business.name.length * 16 + 110);
+      context.save();
+      context.shadowColor = 'rgba(15, 23, 42, 0.22)';
+      context.shadowBlur = 16;
+      context.shadowOffsetY = 6;
+      context.fillStyle = 'rgba(255, 255, 255, 0.94)';
+      context.beginPath();
+      context.roundRect(pad, yPos, textW, pillH, 18);
+      context.fill();
+      context.restore();
+
+      if (logoImageRef.current) {
+        context.drawImage(logoImageRef.current, pad + 10, yPos + 9, 56, 56);
+      }
+
+      const tx = logoImageRef.current ? pad + 78 : pad + 18;
+      context.fillStyle = '#0f172a';
+      context.font = '800 24px "Plus Jakarta Sans", sans-serif';
+      context.fillText(business.name.slice(0, 24), tx, yPos + 34);
+      context.fillStyle = '#475569';
+      context.font = '600 17px "DM Sans", sans-serif';
+      context.fillText(business.category.slice(0, 30), tx, yPos + 57);
+    }
+
+    function drawPersistentFooter(
+      context: CanvasRenderingContext2D,
+      pad: number,
+      footerH: number,
+      accent: string,
+      websiteHandle: string
+    ) {
+      context.fillStyle = 'rgba(15, 23, 42, 0.96)';
+      context.fillRect(0, H - footerH, W, footerH);
+      context.fillStyle = accent;
+      context.fillRect(0, H - footerH, W, 5);
+
+      const phoneNum = business.whatsappNumber || business.contactPhone;
+      context.fillStyle = '#ffffff';
+      context.font = '700 28px "Plus Jakarta Sans", sans-serif';
+      context.fillText(`WhatsApp / Call: ${phoneNum}`, pad, H - footerH + 48);
+      context.fillStyle = '#cbd5e1';
+      context.font = '500 22px "DM Sans", sans-serif';
+      context.fillText(business.address.slice(0, 56), pad, H - footerH + 84);
+
+      if (websiteHandle) {
+        drawGlobeIcon(context, pad + 12, H - footerH + 118, 10, '#93c5fd');
+        context.fillStyle = '#93c5fd';
+        context.font = '600 21px "DM Sans", sans-serif';
+        context.fillText(websiteHandle.slice(0, 50), pad + 32, H - footerH + 125);
+      }
+    }
+
+    function drawBrandEndCardContent(
+      context: CanvasRenderingContext2D,
+      pad: number,
+      footerH: number,
+      accent: string,
+      customCtaLabel: string,
+      elapsedMs: number,
+      alpha: number
+    ) {
+      context.save();
+      context.globalAlpha = alpha;
+      const topStart = activeRatio === '9:16' ? H * 0.2 : H * 0.16;
+
+      if (logoImageRef.current) {
+        const lSize = 110;
+        context.fillStyle = '#ffffff';
+        context.shadowColor = 'rgba(0,0,0,0.35)';
+        context.shadowBlur = 22;
+        context.beginPath();
+        context.roundRect(W / 2 - lSize / 2, topStart, lSize, lSize, 24);
+        context.fill();
+        context.shadowBlur = 0;
+        context.drawImage(
+          logoImageRef.current,
+          W / 2 - lSize / 2 + 11,
+          topStart + 11,
+          lSize - 22,
+          lSize - 22
+        );
+      }
+
+      const boxY = topStart + (logoImageRef.current ? 140 : 16);
+      const boxH = activeRatio === '9:16' ? 320 : 240;
+      context.fillStyle = 'rgba(255, 255, 255, 0.96)';
+      context.shadowColor = 'rgba(15, 23, 42, 0.35)';
+      context.shadowBlur = 32;
+      context.beginPath();
+      context.roundRect(pad, boxY, W - pad * 2, boxH, 26);
+      context.fill();
+      context.shadowBlur = 0;
+      context.strokeStyle = accent;
+      context.lineWidth = 5;
+      context.stroke();
+
+      context.textAlign = 'center';
+      context.fillStyle = accent;
+      context.font = '800 22px "Plus Jakarta Sans", sans-serif';
+      context.fillText(business.name.toUpperCase().slice(0, 32), W / 2, boxY + 46);
+
+      context.fillStyle = '#0f172a';
+      context.font = `800 ${activeRatio === '9:16' ? 42 : 34}px "Plus Jakarta Sans", sans-serif`;
+      const outroHeadLines = wrap(
+        context,
+        headline || cta || `Join ${business.name} Today!`,
+        W - pad * 2 - 64
+      ).slice(0, 3);
+      let oy = boxY + 102;
+      for (const ol of outroHeadLines) {
+        context.fillText(ol, W / 2, oy);
+        oy += activeRatio === '9:16' ? 52 : 42;
+      }
+
+      context.fillStyle = '#334155';
+      context.font = '600 24px "DM Sans", sans-serif';
+      const ctaSub = wrap(
+        context,
+        cta || `Call or WhatsApp ${business.whatsappNumber || business.contactPhone}`,
+        W - pad * 2 - 72
+      ).slice(0, 1);
+      if (ctaSub[0]) {
+        context.fillText(ctaSub[0], W / 2, boxY + boxH - 36);
+      }
+      context.textAlign = 'left';
+
+      // Pulsing Commercial CTA Button
+      const buttonText = (customCtaLabel || 'Enroll Now').toUpperCase() + '  →';
+      const pulse = 1 + 0.045 * Math.sin(elapsedMs * 0.0085);
+      const btnW = Math.min(W - pad * 2, 500);
+      const btnH = 82;
+      const btnCx = W / 2;
+      const btnCy = Math.min(H - footerH - 72, boxY + boxH + 74);
+
+      context.save();
+      context.translate(btnCx, btnCy);
+      context.scale(pulse, pulse);
+      context.shadowColor = 'rgba(234, 88, 12, 0.45)';
+      context.shadowBlur = 22;
+      context.shadowOffsetY = 8;
+
+      const ctaGrad = context.createLinearGradient(-btnW / 2, -btnH / 2, btnW / 2, btnH / 2);
+      ctaGrad.addColorStop(0, accent);
+      ctaGrad.addColorStop(1, '#ea580c');
+      context.fillStyle = ctaGrad;
+      context.beginPath();
+      context.roundRect(-btnW / 2, -btnH / 2, btnW, btnH, 20);
+      context.fill();
+
+      context.shadowBlur = 0;
+      context.shadowOffsetY = 0;
+      context.fillStyle = '#ffffff';
+      context.font = '800 30px "Plus Jakarta Sans", sans-serif';
+      context.textAlign = 'center';
+      context.textBaseline = 'middle';
+      context.fillText(buttonText, 0, 2);
+      context.restore();
       context.restore();
     }
 
@@ -575,11 +771,13 @@ export function PromoVideoCanvas({
 
       const activeSceneIndex = Math.max(
         0,
-        sceneTimeline.findIndex((seg, idx) =>
-          idx === sceneTimeline.length - 1 ? t >= seg.start : t >= seg.start && t < seg.end
+        FOUR_SCENE_SEGMENTS.findIndex((seg, idx) =>
+          idx === FOUR_SCENE_SEGMENTS.length - 1
+            ? t >= seg.start
+            : t >= seg.start && t < seg.end
         )
       );
-      const activeScene = sceneTimeline[activeSceneIndex];
+      const activeScene = FOUR_SCENE_SEGMENTS[activeSceneIndex];
       const segSpan = Math.max(0.01, activeScene.end - activeScene.start);
       const localT = Math.min(1, Math.max(0, (t - activeScene.start) / segSpan));
 
@@ -592,43 +790,22 @@ export function PromoVideoCanvas({
         activeCameraMode,
         localT,
         elapsedMs,
-        localSeed + activeSceneIndex
+        localSeed + activeSceneIndex,
+        activeStyle === 'reels-pop-cut'
       );
 
-      const getPhotoForSeg = (segIdx: number): HTMLImageElement | null => {
-        if (hasMultiSceneMode) {
-          const mappedIdx = sceneTimeline[segIdx]?.sceneIdx ?? 0;
-          return sceneImagesRef.current[mappedIdx] || bgImageRef.current;
-        }
-        return bgImageRef.current;
+      const getSceneImage = (idx: number): HTMLImageElement | null => {
+        const slide = effectiveScenes[idx];
+        if (!slide?.imageUrl) return null;
+        return sceneUrlCacheRef.current.get(slide.imageUrl) || null;
       };
 
-      const activePhoto = getPhotoForSeg(activeSceneIndex);
-      const prevPhoto = activeSceneIndex > 0 ? getPhotoForSeg(activeSceneIndex - 1) : null;
+      const activeImg = getSceneImage(activeSceneIndex);
+      const prevImg = activeSceneIndex > 0 ? getSceneImage(activeSceneIndex - 1) : null;
 
-      // 1. Background Base & Cinematic Dissolve Transition
-      ctx.fillStyle = promptTheme.bgStart;
-      ctx.fillRect(0, 0, W, H);
-
-      if (activePhoto) {
-        if (activeSceneIndex > 0 && prevPhoto && localT < 0.14) {
-          const fadeIn = Math.min(1, localT / 0.14);
-          drawCoverPhoto(ctx, prevPhoto, 1.12, 0, 0, 1);
-          drawCoverPhoto(ctx, activePhoto, cam.zoom, cam.panX, cam.panY, fadeIn);
-        } else {
-          drawCoverPhoto(ctx, activePhoto, cam.zoom, cam.panX, cam.panY, 1);
-        }
-      } else {
-        const grad = ctx.createLinearGradient(0, 0, W, H);
-        grad.addColorStop(0, promptTheme.bgStart);
-        grad.addColorStop(0.55, promptTheme.bgMid);
-        grad.addColorStop(1, promptTheme.bgEnd);
-        ctx.fillStyle = grad;
-        ctx.fillRect(0, 0, W, H);
-      }
-
-      const pad = 64;
+      const pad = 56;
       const accent = business.brandColor || promptTheme.accentColor || '#2563eb';
+      const darkAccent = darkenHex(accent, 0.55);
       const customHighlights = (enhancements?.highlights ?? [])
         .map((h) => h.trim())
         .filter(Boolean)
@@ -636,388 +813,540 @@ export function PromoVideoCanvas({
       const offerBadgeText = enhancements?.offerBadge?.trim() || '';
       const customCtaLabel = enhancements?.ctaLabel?.trim() || '';
       const websiteHandle = enhancements?.websiteHandle?.trim() || '';
-      const footerH = websiteHandle ? 190 : 156;
+      const footerH = websiteHandle ? 148 : 116;
 
-      // 2. Measured Scrims (Keep upper-middle subject clear in multi-scene live action, deepen in Outro End-Card)
-      const isBrandOutroEndCard = hasMultiSceneMode ? t >= 0.85 : activeScene.kind === 'cta';
-      const endCardBlend = hasMultiSceneMode
-        ? Math.min(1, Math.max(0, (t - 0.84) / 0.06))
-        : isBrandOutroEndCard
-        ? 1
-        : 0;
+      const slideMeta = effectiveScenes[activeSceneIndex];
+      const sceneHeadline =
+        activeSceneIndex === 0
+          ? headline || slideMeta?.lowerThirdCaption || activeScene.label
+          : activeSceneIndex === 1
+          ? slideMeta?.lowerThirdCaption ||
+            (storyBody ? storyBody.split(/[.!?।]/)[0] : '') ||
+            'Relatable skills that spark real growth'
+          : activeSceneIndex === 2
+          ? customHighlights[0] ||
+            bullets[0] ||
+            slideMeta?.lowerThirdCaption ||
+            'Hands-on guidance in a smart classroom'
+          : slideMeta?.lowerThirdCaption || `Join ${business.name} Today`;
 
-      if (hasMultiSceneMode) {
-        // Light natural top scrim + crisp bottom gradient scrim for legible lower-third commercial captions
-        const scrim = ctx.createLinearGradient(0, 0, 0, H);
-        scrim.addColorStop(0, `rgba(15, 23, 42, ${0.52 + endCardBlend * 0.3})`);
-        scrim.addColorStop(0.32, `rgba(15, 23, 42, ${0.08 + endCardBlend * 0.56})`);
-        scrim.addColorStop(0.62, `rgba(15, 23, 42, ${0.32 + endCardBlend * 0.48})`);
-        scrim.addColorStop(1, 'rgba(10, 15, 30, 0.94)');
-        ctx.fillStyle = scrim;
-        ctx.fillRect(0, 0, W, H);
-      } else {
-        const scrim = ctx.createLinearGradient(0, 0, 0, H);
-        scrim.addColorStop(0, `${promptTheme.bgStart}cf`);
-        scrim.addColorStop(0.46, 'rgba(15, 23, 42, 0.56)');
-        scrim.addColorStop(1, 'rgba(10, 15, 30, 0.96)');
-        ctx.fillStyle = scrim;
-        ctx.fillRect(0, 0, W, H);
-      }
+      const sceneSubline =
+        activeSceneIndex === 0
+          ? slideMeta?.title || 'Practical Skills · Modern Careers'
+          : activeSceneIndex === 1
+          ? customHighlights[0] || bullets[0] || `Designed for ${business.category}`
+          : activeSceneIndex === 2
+          ? customHighlights[1] || bullets[1] || 'Live Labs · Personal Mentorship'
+          : `Call / WhatsApp: ${business.whatsappNumber || business.contactPhone}`;
 
-      // Subtle cinema vignette & rack-focus flash at scene entry
-      if (activeSceneIndex > 0 && localT < 0.08) {
-        ctx.save();
-        ctx.fillStyle = `rgba(255, 255, 255, ${(1 - localT / 0.08) * 0.14})`;
-        ctx.fillRect(0, 0, W, H);
-        ctx.restore();
-      }
+      const isEndCard = t >= 0.87;
+      const endCardAlpha = Math.min(1, Math.max(0, (t - 0.86) / 0.06));
+      const enterEase = Math.min(1, localT * 4.5);
+      const slideUp = (1 - enterEase) * 28;
 
-      // 3. Top Segmented Timeline Bar
-      const barW = W - pad * 2;
-      const segGap = 6;
-      const totalGaps = (sceneTimeline.length - 1) * segGap;
-      const usableBarW = barW - totalGaps;
-      let cursorX = pad;
-      for (let i = 0; i < sceneTimeline.length; i++) {
-        const seg = sceneTimeline[i];
-        const segW = usableBarW * (seg.end - seg.start);
-        ctx.fillStyle = 'rgba(255,255,255,0.25)';
-        ctx.beginPath();
-        ctx.roundRect(cursorX, 36, segW, 7, 4);
-        ctx.fill();
+      // Clear background brightly
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(0, 0, W, H);
 
-        const segFill =
-          t >= seg.end ? 1 : t <= seg.start ? 0 : (t - seg.start) / (seg.end - seg.start);
-        if (segFill > 0) {
-          ctx.fillStyle = i === activeSceneIndex ? accent : '#ffffff';
-          ctx.beginPath();
-          ctx.roundRect(cursorX, 36, Math.max(4, segW * segFill), 7, 4);
-          ctx.fill();
-        }
-        cursorX += segW + segGap;
-      }
-
-      // 4. Compact Brand Header Bar
-      if (logoImageRef.current) {
-        ctx.fillStyle = '#ffffff';
-        ctx.beginPath();
-        ctx.roundRect(pad, 68, 78, 78, 16);
-        ctx.fill();
-        ctx.drawImage(logoImageRef.current, pad + 6, 74, 66, 66);
-      }
-
-      ctx.fillStyle = '#ffffff';
-      ctx.font = '700 30px "Plus Jakarta Sans", sans-serif';
-      const brandX = logoImageRef.current ? pad + 98 : pad;
-      ctx.fillText(business.name.slice(0, 28), brandX, 102);
-      ctx.fillStyle = '#e2e8f0';
-      ctx.font = '500 20px "DM Sans", sans-serif';
-      ctx.fillText(business.category, brandX, 132);
-
-      // Optional Feature Photo card in Scene 3 or right corner (keeps center portrait clear)
-      const featImg = featureImageRef.current;
-      if (featImg && (!hasMultiSceneMode || activeScene.sceneIdx === 2)) {
-        const frameW = activeRatio === '9:16' ? 320 : 280;
-        const frameH = activeRatio === '9:16' ? 230 : 190;
-        const frameX = W - pad - frameW;
-        const frameY = 178;
-
-        ctx.save();
-        ctx.shadowColor = 'rgba(0,0,0,0.48)';
-        ctx.shadowBlur = 24;
-        ctx.shadowOffsetY = 10;
-        ctx.fillStyle = '#ffffff';
-        ctx.beginPath();
-        ctx.roundRect(frameX - 6, frameY - 6, frameW + 12, frameH + 12, 18);
-        ctx.fill();
-        ctx.shadowBlur = 0;
-        ctx.shadowOffsetY = 0;
-        ctx.beginPath();
-        ctx.roundRect(frameX, frameY, frameW, frameH, 14);
-        ctx.clip();
-        const kbScale = Math.max(frameW / featImg.width, frameH / featImg.height) * (1 + localT * 0.1);
-        ctx.drawImage(
-          featImg,
-          frameX + (frameW - featImg.width * kbScale) / 2,
-          frameY + (frameH - featImg.height * kbScale) / 2,
-          featImg.width * kbScale,
-          featImg.height * kbScale
-        );
-        ctx.restore();
-      }
-
-      // 5. Lower-Third Commercial Captions OR Brand Outro End-Card
-      const enterAlpha = Math.min(1, localT * 4);
-      const slideUp = (1 - Math.min(1, localT * 4)) * 28;
-
-      if (hasMultiSceneMode && !isBrandOutroEndCard) {
-        // Sleek broadcast lower-third card right above the footer — leaves faces, pets, teacher & classroom unobstructed!
-        const slideMeta = scenes?.[activeScene.sceneIdx];
-        const lowerTitle =
-          activeScene.sceneIdx === 0
-            ? headline || slideMeta?.lowerThirdCaption || activeScene.label
-            : activeScene.sceneIdx === 1
-            ? slideMeta?.lowerThirdCaption ||
-              (storyBody ? storyBody.split(/[.!?]/)[0] : '') ||
-              'Real skills start with a spark of curiosity'
-            : activeScene.sceneIdx === 2
-            ? customHighlights[0] ||
-              bullets[0] ||
-              slideMeta?.lowerThirdCaption ||
-              'Guided hands-on classroom training'
-            : slideMeta?.lowerThirdCaption || `Build your bright future with ${business.name}`;
-
-        const subHighlight =
-          activeScene.sceneIdx === 0
-            ? slideMeta?.title || 'Practical Training & Career Growth'
-            : activeScene.sceneIdx === 1
-            ? customHighlights[0] || bullets[0] || `Designed for ${business.category}`
-            : activeScene.sceneIdx === 2
-            ? customHighlights[1] || bullets[1] || 'Practical Labs · Personal Mentorship'
-            : `Call / WhatsApp: ${business.whatsappNumber || business.contactPhone}`;
-
-        ctx.save();
-        ctx.globalAlpha = enterAlpha;
-        const cardH = activeRatio === '9:16' ? 255 : 210;
-        const cardY = H - footerH - cardH - 36 + slideUp;
-
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.84)';
-        ctx.beginPath();
-        ctx.roundRect(pad, cardY, W - pad * 2, cardH, 22);
-        ctx.fill();
-
-        ctx.strokeStyle = 'rgba(255,255,255,0.16)';
-        ctx.lineWidth = 2;
-        ctx.stroke();
-
-        // Accent strip inside lower-third card
-        ctx.fillStyle = accent;
-        ctx.beginPath();
-        ctx.roundRect(pad + 24, cardY + 26, 8, cardH - 52, 4);
-        ctx.fill();
-
-        // Role kicker
-        ctx.fillStyle = promptTheme.secondaryGlow;
-        ctx.font = '700 22px "Plus Jakarta Sans", sans-serif';
-        ctx.fillText(activeScene.kicker.toUpperCase(), pad + 52, cardY + 52);
-
-        // Main commercial caption
-        ctx.fillStyle = '#ffffff';
-        ctx.font = `800 ${activeRatio === '9:16' ? 38 : 32}px "Plus Jakarta Sans", sans-serif`;
-        const cLines = wrap(ctx, lowerTitle, W - pad * 2 - 84).slice(0, 2);
-        let cy = cardY + 104;
-        for (const cl of cLines) {
-          ctx.fillText(cl, pad + 52, cy);
-          cy += activeRatio === '9:16' ? 48 : 40;
+      // =========================================================================
+      // LAYOUT 1: CINEMATIC FULL-FRAME COMMERCIAL (100% Bright Full-Screen + TV Lower-Third)
+      // =========================================================================
+      if (activeStyle === 'cinematic-full-frame') {
+        if (activeSceneIndex > 0 && prevImg && localT < 0.14) {
+          drawCoverIntoBox(ctx, prevImg, 0, 0, W, H, 1.1, 0, 0, 1);
+          drawCoverIntoBox(
+            ctx,
+            activeImg,
+            0,
+            0,
+            W,
+            H,
+            cam.zoom,
+            cam.panX,
+            cam.panY,
+            Math.min(1, localT / 0.14)
+          );
+        } else {
+          drawCoverIntoBox(ctx, activeImg, 0, 0, W, H, cam.zoom, cam.panX, cam.panY, 1);
         }
 
-        // Crisp supporting subline
-        ctx.fillStyle = '#cbd5e1';
-        ctx.font = '500 25px "DM Sans", sans-serif';
-        const sLines = wrap(ctx, subHighlight, W - pad * 2 - 84).slice(0, 1);
-        if (sLines[0]) {
-          ctx.fillText(sLines[0], pad + 52, cardY + cardH - 32);
-        }
-        ctx.restore();
-      } else if (isBrandOutroEndCard) {
-        // High-Impact Branded Commercial End-Card
-        ctx.save();
-        ctx.globalAlpha = hasMultiSceneMode ? Math.min(1, endCardBlend * 1.4) : enterAlpha;
-        const topStart = activeRatio === '9:16' ? H * 0.24 : H * 0.21;
+        // Bottom-only subtle readability scrim starting below 64% so top/center stays 100% bright
+        const bottomScrim = ctx.createLinearGradient(0, H * 0.62, 0, H);
+        bottomScrim.addColorStop(0, 'rgba(15, 23, 42, 0)');
+        bottomScrim.addColorStop(0.55, 'rgba(15, 23, 42, 0.45)');
+        bottomScrim.addColorStop(1, 'rgba(15, 23, 42, 0.88)');
+        ctx.fillStyle = bottomScrim;
+        ctx.fillRect(0, H * 0.62, W, H * 0.38);
 
-        if (logoImageRef.current) {
-          const lSize = 112;
-          ctx.fillStyle = '#ffffff';
-          ctx.shadowColor = 'rgba(0,0,0,0.4)';
+        drawTopSegmentedBars(ctx, t, activeSceneIndex, pad, accent);
+        drawFloatingBrandPill(ctx, pad, 56);
+
+        if (!isEndCard) {
+          // Clean Crisp White Broadcast Lower-Third Caption Bar
+          ctx.save();
+          ctx.globalAlpha = enterEase;
+          const cardH = activeRatio === '9:16' ? 215 : 185;
+          const cardY = H - footerH - cardH - 28 + slideUp;
+          ctx.shadowColor = 'rgba(15, 23, 42, 0.28)';
           ctx.shadowBlur = 24;
+          ctx.shadowOffsetY = 8;
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.96)';
           ctx.beginPath();
-          ctx.roundRect(W / 2 - lSize / 2, topStart, lSize, lSize, 24);
+          ctx.roundRect(pad, cardY, W - pad * 2, cardH, 20);
           ctx.fill();
           ctx.shadowBlur = 0;
-          ctx.drawImage(
-            logoImageRef.current,
-            W / 2 - lSize / 2 + 12,
-            topStart + 12,
-            lSize - 24,
-            lSize - 24
+          ctx.shadowOffsetY = 0;
+
+          // Colored left accent tab
+          ctx.fillStyle = accent;
+          ctx.beginPath();
+          ctx.roundRect(pad + 20, cardY + 22, 9, cardH - 44, 5);
+          ctx.fill();
+
+          ctx.fillStyle = accent;
+          ctx.font = '800 20px "Plus Jakarta Sans", sans-serif';
+          ctx.fillText(activeScene.kicker.toUpperCase(), pad + 46, cardY + 46);
+
+          ctx.fillStyle = '#0f172a';
+          ctx.font = `800 ${activeRatio === '9:16' ? 35 : 30}px "Plus Jakarta Sans", sans-serif`;
+          const cLines = wrap(ctx, sceneHeadline, W - pad * 2 - 76).slice(0, 2);
+          let cy = cardY + 94;
+          for (const cl of cLines) {
+            ctx.fillText(cl, pad + 46, cy);
+            cy += activeRatio === '9:16' ? 44 : 38;
+          }
+
+          ctx.fillStyle = '#475569';
+          ctx.font = '600 22px "DM Sans", sans-serif';
+          ctx.fillText(sceneSubline.slice(0, 48), pad + 46, cardY + cardH - 24);
+          ctx.restore();
+        } else {
+          ctx.fillStyle = `rgba(15, 23, 42, ${endCardAlpha * 0.55})`;
+          ctx.fillRect(0, 0, W, H);
+          drawBrandEndCardContent(
+            ctx,
+            pad,
+            footerH,
+            accent,
+            customCtaLabel,
+            elapsedMs,
+            endCardAlpha
           );
         }
 
-        const boxY = topStart + (logoImageRef.current ? 148 : 20);
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
-        ctx.beginPath();
-        ctx.roundRect(pad, boxY, W - pad * 2, activeRatio === '9:16' ? 320 : 240, 26);
-        ctx.fill();
-        ctx.strokeStyle = accent;
-        ctx.lineWidth = 4;
-        ctx.stroke();
+        drawPersistentFooter(ctx, pad, footerH, accent, websiteHandle);
 
-        ctx.textAlign = 'center';
-        ctx.fillStyle = promptTheme.secondaryGlow;
-        ctx.font = '700 24px "Plus Jakarta Sans", sans-serif';
-        ctx.fillText(business.name.toUpperCase().slice(0, 32), W / 2, boxY + 48);
+        // =========================================================================
+        // LAYOUT 2: SPLIT-SCREEN STORYTELLER (Top/Left 62% Bright Visual + Bottom/Right Vibrant Brand Card)
+        // =========================================================================
+      } else if (activeStyle === 'split-screen-storyteller') {
+        if (activeRatio === '9:16') {
+          const splitY = Math.round(H * 0.6); // 1152px top visual stage
+          // Top 60% Bright Unfiltered Visual
+          if (activeSceneIndex > 0 && prevImg && localT < 0.14) {
+            drawCoverIntoBox(ctx, prevImg, 0, 0, W, splitY, 1.08, 0, 0, 1);
+            drawCoverIntoBox(
+              ctx,
+              activeImg,
+              0,
+              0,
+              W,
+              splitY,
+              cam.zoom,
+              cam.panX,
+              cam.panY,
+              Math.min(1, localT / 0.14)
+            );
+          } else {
+            drawCoverIntoBox(ctx, activeImg, 0, 0, W, splitY, cam.zoom, cam.panX, cam.panY, 1);
+          }
 
-        ctx.fillStyle = '#ffffff';
-        ctx.font = `800 ${activeRatio === '9:16' ? 44 : 36}px "Plus Jakarta Sans", sans-serif`;
-        const outroHeadLines = wrap(
-          ctx,
-          headline || cta || `Join ${business.name} Today!`,
-          W - pad * 2 - 64
-        ).slice(0, 3);
-        let oy = boxY + 108;
-        for (const ol of outroHeadLines) {
-          ctx.fillText(ol, W / 2, oy);
-          oy += activeRatio === '9:16' ? 54 : 44;
-        }
+          // Bottom 40% Solid Vibrant Brand Card
+          const panelGrad = ctx.createLinearGradient(0, splitY, W, H);
+          panelGrad.addColorStop(0, accent);
+          panelGrad.addColorStop(1, darkAccent);
+          ctx.fillStyle = panelGrad;
+          ctx.fillRect(0, splitY, W, H - splitY);
 
-        ctx.fillStyle = '#e2e8f0';
-        ctx.font = '600 26px "DM Sans", sans-serif';
-        const ctaSub = wrap(
-          ctx,
-          cta || `Call or WhatsApp ${business.whatsappNumber || business.contactPhone}`,
-          W - pad * 2 - 72
-        ).slice(0, 1);
-        if (ctaSub[0]) {
-          ctx.fillText(ctaSub[0], W / 2, boxY + (activeRatio === '9:16' ? 280 : 208));
-        }
-        ctx.textAlign = 'left';
+          // Crisp bright divider accent line
+          ctx.fillStyle = '#fbbf24';
+          ctx.fillRect(0, splitY, W, 10);
 
-        // Pulsing Commercial CTA Button
-        const buttonText = (customCtaLabel || 'Enroll Now').toUpperCase() + '  →';
-        const pulse = 1 + 0.045 * Math.sin(elapsedMs * 0.0085);
-        const btnW = Math.min(W - pad * 2, 500);
-        const btnH = 86;
-        const btnCx = W / 2;
-        const btnCy = boxY + (activeRatio === '9:16' ? 405 : 300);
+          drawTopSegmentedBars(ctx, t, activeSceneIndex, pad, '#fbbf24');
+          drawFloatingBrandPill(ctx, pad, 56);
 
-        ctx.save();
-        ctx.translate(btnCx, btnCy);
-        ctx.scale(pulse, pulse);
-        ctx.shadowColor = `${promptTheme.secondaryGlow}88`;
-        ctx.shadowBlur = 24;
-        ctx.shadowOffsetY = 8;
-
-        const ctaGrad = ctx.createLinearGradient(-btnW / 2, -btnH / 2, btnW / 2, btnH / 2);
-        ctaGrad.addColorStop(0, accent);
-        ctaGrad.addColorStop(1, '#ea580c');
-        ctx.fillStyle = ctaGrad;
-        ctx.beginPath();
-        ctx.roundRect(-btnW / 2, -btnH / 2, btnW, btnH, 20);
-        ctx.fill();
-
-        ctx.shadowBlur = 0;
-        ctx.shadowOffsetY = 0;
-        ctx.strokeStyle = 'rgba(255,255,255,0.75)';
-        ctx.lineWidth = 2.5;
-        ctx.stroke();
-
-        ctx.fillStyle = '#ffffff';
-        ctx.font = '800 32px "Plus Jakarta Sans", sans-serif';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(buttonText, 0, 2);
-        ctx.restore();
-        ctx.restore();
-      } else {
-        // Fallback single-image non-multi-scene choreography (AuthScreen Demo Studio, etc.)
-        const contentTopRatio = featImg ? (activeRatio === '9:16' ? 0.44 : 0.49) : 0.31;
-        ctx.save();
-        ctx.globalAlpha = enterAlpha;
-
-        if (activeScene.kind === 'hook') {
-          ctx.fillStyle = accent;
+          ctx.save();
+          ctx.globalAlpha = enterEase;
+          // Kicker sticker badge inside vibrant brand panel
+          ctx.fillStyle = '#fbbf24';
           ctx.beginPath();
-          ctx.roundRect(pad, H * contentTopRatio + slideUp, 124, 11, 5);
+          ctx.roundRect(pad, splitY + 46 + slideUp, 280, 42, 21);
           ctx.fill();
+          ctx.fillStyle = '#0f172a';
+          ctx.font = '800 20px "Plus Jakarta Sans", sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText(activeScene.kicker.toUpperCase(), pad + 140, splitY + 74 + slideUp);
+          ctx.textAlign = 'left';
+
+          // Bold white kinetic headline
+          ctx.fillStyle = '#ffffff';
+          ctx.font = '800 48px "Plus Jakarta Sans", sans-serif';
+          const hLines = wrap(ctx, isEndCard ? headline : sceneHeadline, W - pad * 2).slice(0, 3);
+          let hy = splitY + 150 + slideUp;
+          for (const hl of hLines) {
+            ctx.fillText(hl, pad, hy);
+            hy += 60;
+          }
+
+          // Supporting pill/sticker highlight + CTA Pill
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.18)';
+          ctx.beginPath();
+          ctx.roundRect(pad, splitY + 355 + slideUp, W - pad * 2, 74, 16);
+          ctx.fill();
+          ctx.fillStyle = '#fef08a';
+          ctx.font = '700 26px "DM Sans", sans-serif';
+          ctx.fillText(
+            (isEndCard ? cta : sceneSubline).slice(0, 46),
+            pad + 24,
+            splitY + 402 + slideUp
+          );
+
+          // Bottom CTA Action Bar
+          const pulse = 1 + 0.03 * Math.sin(elapsedMs * 0.008);
+          ctx.save();
+          ctx.translate(W / 2, splitY + 505);
+          ctx.scale(pulse, pulse);
+          ctx.fillStyle = '#ffffff';
+          ctx.beginPath();
+          ctx.roundRect(-(W - pad * 2) / 2, -38, W - pad * 2, 76, 18);
+          ctx.fill();
+          ctx.fillStyle = accent;
+          ctx.font = '800 28px "Plus Jakarta Sans", sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(
+            `${(customCtaLabel || 'Enroll Now').toUpperCase()}  ·  ${
+              business.whatsappNumber || business.contactPhone
+            }`,
+            0,
+            2
+          );
+          ctx.restore();
+          ctx.restore();
+        } else {
+          // 1:1 Square: Left 58% Bright Scene Visual + Right 42% Vibrant Brand Panel
+          const splitX = Math.round(W * 0.58);
+          const stageH = H - footerH;
+          if (activeSceneIndex > 0 && prevImg && localT < 0.14) {
+            drawCoverIntoBox(ctx, prevImg, 0, 0, splitX, stageH, 1.08, 0, 0, 1);
+            drawCoverIntoBox(
+              ctx,
+              activeImg,
+              0,
+              0,
+              splitX,
+              stageH,
+              cam.zoom,
+              cam.panX,
+              cam.panY,
+              Math.min(1, localT / 0.14)
+            );
+          } else {
+            drawCoverIntoBox(ctx, activeImg, 0, 0, splitX, stageH, cam.zoom, cam.panX, cam.panY, 1);
+          }
+
+          const panelGrad = ctx.createLinearGradient(splitX, 0, W, stageH);
+          panelGrad.addColorStop(0, accent);
+          panelGrad.addColorStop(1, darkAccent);
+          ctx.fillStyle = panelGrad;
+          ctx.fillRect(splitX, 0, W - splitX, stageH);
+
+          ctx.fillStyle = '#fbbf24';
+          ctx.fillRect(splitX, 0, 8, stageH);
+
+          drawTopSegmentedBars(ctx, t, activeSceneIndex, pad, '#fbbf24');
+          drawFloatingBrandPill(ctx, 28, 56);
+
+          ctx.save();
+          ctx.globalAlpha = enterEase;
+          const rx = splitX + 34;
+          const rw = W - splitX - 68;
+
+          ctx.fillStyle = '#fbbf24';
+          ctx.beginPath();
+          ctx.roundRect(rx, 110 + slideUp, 240, 38, 19);
+          ctx.fill();
+          ctx.fillStyle = '#0f172a';
+          ctx.font = '800 18px "Plus Jakarta Sans", sans-serif';
+          ctx.fillText(activeScene.kicker.toUpperCase(), rx + 20, 136 + slideUp);
 
           ctx.fillStyle = '#ffffff';
-          ctx.font = `800 ${activeRatio === '9:16' ? 62 : 52}px "Plus Jakarta Sans", sans-serif`;
-          const lines = wrap(ctx, headline || business.name, W - pad * 2).slice(0, 4);
-          let y = H * (contentTopRatio + 0.065) + slideUp;
-          for (const l of lines) {
-            ctx.fillText(l, pad, y);
-            y += activeRatio === '9:16' ? 78 : 66;
+          ctx.font = '800 38px "Plus Jakarta Sans", sans-serif';
+          const rLines = wrap(ctx, isEndCard ? headline : sceneHeadline, rw).slice(0, 4);
+          let ry = 205 + slideUp;
+          for (const rl of rLines) {
+            ctx.fillText(rl, rx, ry);
+            ry += 48;
           }
-        } else if (activeScene.kind === 'story') {
-          const cardY = H * contentTopRatio + slideUp;
-          ctx.fillStyle = 'rgba(15, 23, 42, 0.84)';
+
+          ctx.fillStyle = '#fef08a';
+          ctx.font = '600 23px "DM Sans", sans-serif';
+          const sLines = wrap(ctx, isEndCard ? cta : sceneSubline, rw).slice(0, 3);
+          let sy = ry + 32;
+          for (const sl of sLines) {
+            ctx.fillText(sl, rx, sy);
+            sy += 32;
+          }
+
+          ctx.fillStyle = '#ffffff';
           ctx.beginPath();
-          ctx.roundRect(pad, cardY, W - pad * 2, 310, 24);
+          ctx.roundRect(rx, stageH - 110, rw, 68, 16);
+          ctx.fill();
+          ctx.fillStyle = accent;
+          ctx.font = '800 24px "Plus Jakarta Sans", sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText(
+            `${(customCtaLabel || 'Enroll Now').toUpperCase()} →`,
+            rx + rw / 2,
+            stageH - 68
+          );
+          ctx.textAlign = 'left';
+          ctx.restore();
+        }
+
+        drawPersistentFooter(ctx, pad, footerH, '#fbbf24', websiteHandle);
+
+        // =========================================================================
+        // LAYOUT 3: DYNAMIC REELS / SHORTS POP-CUT (Snap Zoom Cuts + Floating White/Gold Pill Captions)
+        // =========================================================================
+      } else if (activeStyle === 'reels-pop-cut') {
+        // 100% Bright crisp photo with snappy pop zoom cuts
+        drawCoverIntoBox(ctx, activeImg, 0, 0, W, H, cam.zoom, cam.panX, cam.panY, 1);
+
+        drawTopSegmentedBars(ctx, t, activeSceneIndex, pad, '#f59e0b');
+        drawFloatingBrandPill(ctx, pad, 56);
+
+        if (!isEndCard) {
+          // Floating White & Gold Pill Captions in lower-center viral Reels style
+          const centerY = activeRatio === '9:16' ? H * 0.67 : H * 0.58;
+          const pop = Math.min(1, localT * 6);
+          const pillScale = 0.85 + pop * 0.15;
+
+          ctx.save();
+          ctx.translate(W / 2, centerY);
+          ctx.scale(pillScale, pillScale);
+
+          // Gold accent kicker pill
+          const goldText = (offerBadgeText || activeScene.kicker).toUpperCase().slice(0, 26);
+          ctx.save();
+          ctx.rotate(-0.025);
+          ctx.fillStyle = '#f59e0b';
+          ctx.shadowColor = 'rgba(0,0,0,0.28)';
+          ctx.shadowBlur = 16;
+          ctx.beginPath();
+          ctx.roundRect(-210, -108, 420, 50, 25);
+          ctx.fill();
+          ctx.shadowBlur = 0;
+          ctx.fillStyle = '#0f172a';
+          ctx.font = '800 22px "Plus Jakarta Sans", sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(goldText, 0, -83);
+          ctx.restore();
+
+          // Pure White Floating Main Caption Pill Card
+          ctx.font = `800 ${activeRatio === '9:16' ? 38 : 32}px "Plus Jakarta Sans", sans-serif`;
+          const pLines = wrap(ctx, sceneHeadline, W - 180).slice(0, 2);
+          const pillBoxH = pLines.length === 2 ? 140 : 88;
+          ctx.fillStyle = '#ffffff';
+          ctx.shadowColor = 'rgba(15, 23, 42, 0.32)';
+          ctx.shadowBlur = 24;
+          ctx.shadowOffsetY = 8;
+          ctx.beginPath();
+          ctx.roundRect(-(W - 120) / 2, -46, W - 120, pillBoxH, 26);
+          ctx.fill();
+          ctx.shadowBlur = 0;
+          ctx.shadowOffsetY = 0;
+
+          ctx.fillStyle = '#0f172a';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          if (pLines.length === 2) {
+            ctx.fillText(pLines[0], 0, 2);
+            ctx.fillText(pLines[1], 0, 48);
+          } else {
+            ctx.fillText(pLines[0] || '', 0, 0);
+          }
+
+          // Crisp Dark Pill Sub-Highlight below
+          ctx.fillStyle = '#0f172a';
+          ctx.beginPath();
+          ctx.roundRect(-340, pillBoxH - 28, 680, 52, 26);
+          ctx.fill();
+          ctx.fillStyle = '#fef08a';
+          ctx.font = '700 23px "DM Sans", sans-serif';
+          ctx.fillText(sceneSubline.slice(0, 46), 0, pillBoxH - 2);
+          ctx.restore();
+        } else {
+          ctx.fillStyle = `rgba(15, 23, 42, ${endCardAlpha * 0.48})`;
+          ctx.fillRect(0, 0, W, H);
+          drawBrandEndCardContent(
+            ctx,
+            pad,
+            footerH,
+            '#f59e0b',
+            customCtaLabel,
+            elapsedMs,
+            endCardAlpha
+          );
+        }
+
+        drawPersistentFooter(ctx, pad, footerH, '#f59e0b', websiteHandle);
+
+        // =========================================================================
+        // LAYOUT 4: 3D FLOATING SHOWCASE FRAME (Colorful Blurred Backdrop + Sliding Tilted 3D Card)
+        // =========================================================================
+      } else {
+        // Colorful bright studio gradient + soft colorful blurred scene wash
+        const grad = ctx.createLinearGradient(0, 0, W, H);
+        grad.addColorStop(0, '#eff6ff');
+        grad.addColorStop(0.5, `${accent}30`);
+        grad.addColorStop(1, '#fef3c7');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, W, H);
+
+        if (activeImg) {
+          ctx.save();
+          ctx.filter = 'blur(26px) brightness(1.06)';
+          drawCoverIntoBox(ctx, activeImg, 0, 0, W, H, 1.15, 0, 0, 0.45);
+          ctx.filter = 'none';
+          ctx.restore();
+        }
+
+        drawTopSegmentedBars(ctx, t, activeSceneIndex, pad, accent);
+        drawFloatingBrandPill(ctx, pad, 56);
+
+        if (!isEndCard) {
+          // Sliding & tilted 3D foreground studio card
+          const dir = activeSceneIndex % 2 === 0 ? -1 : 1;
+          const slideEase = 1 - Math.pow(1 - Math.min(1, localT / 0.25), 3);
+          const slideX = (1 - slideEase) * 380 * dir;
+          const exitEase = localT > 0.9 ? (localT - 0.9) / 0.1 : 0;
+          const exitX = exitEase * -320 * dir;
+
+          const cardW = activeRatio === '9:16' ? 840 : 660;
+          const cardH = activeRatio === '9:16' ? 920 : 480;
+          const cardCx = W / 2 + slideX + exitX;
+          const cardCy = (activeRatio === '9:16' ? 660 : 415) + Math.sin(elapsedMs * 0.0025) * 10;
+          const tiltAngle = (activeSceneIndex % 2 === 0 ? -0.028 : 0.028) * (1 - exitEase * 0.4);
+
+          ctx.save();
+          ctx.translate(cardCx, cardCy);
+          ctx.rotate(tiltAngle);
+
+          // Deep 3D multi-layer card shadow & crisp white studio frame
+          ctx.shadowColor = 'rgba(15, 23, 42, 0.28)';
+          ctx.shadowBlur = 42;
+          ctx.shadowOffsetY = 22;
+          ctx.fillStyle = '#ffffff';
+          ctx.beginPath();
+          ctx.roundRect(-cardW / 2 - 18, -cardH / 2 - 18, cardW + 36, cardH + 36, 30);
+          ctx.fill();
+          ctx.shadowBlur = 0;
+          ctx.shadowOffsetY = 0;
+
+          // Bright clipped visual inside 3D card
+          ctx.beginPath();
+          ctx.roundRect(-cardW / 2, -cardH / 2, cardW, cardH, 20);
+          ctx.clip();
+          drawCoverIntoBox(
+            ctx,
+            activeImg,
+            -cardW / 2,
+            -cardH / 2,
+            cardW,
+            cardH,
+            cam.zoom,
+            cam.panX * 0.5,
+            cam.panY * 0.5,
+            1
+          );
+          ctx.restore();
+
+          // Clean Headline Card neatly below the tilted 3D frame
+          ctx.save();
+          ctx.globalAlpha = enterEase;
+          const textBoxY = activeRatio === '9:16' ? H * 0.68 : H * 0.68;
+          ctx.fillStyle = '#0f172a';
+          ctx.beginPath();
+          ctx.roundRect(pad, textBoxY + slideUp, W - pad * 2, activeRatio === '9:16' ? 230 : 175, 22);
           ctx.fill();
           ctx.strokeStyle = accent;
-          ctx.lineWidth = 3;
+          ctx.lineWidth = 4;
           ctx.stroke();
-          ctx.fillStyle = '#f8fafc';
-          ctx.font = '600 32px "DM Sans", sans-serif';
-          const sLines = wrap(
-            ctx,
-            storyBody?.trim() || customPrompt?.trim() || headline,
-            W - pad * 2 - 64
-          ).slice(0, 5);
-          let sy = cardY + 78;
-          for (const sl of sLines) {
-            ctx.fillText(sl, pad + 32, sy);
-            sy += 44;
+
+          ctx.fillStyle = '#fbbf24';
+          ctx.font = '800 20px "Plus Jakarta Sans", sans-serif';
+          ctx.fillText(activeScene.kicker.toUpperCase(), pad + 32, textBoxY + 46 + slideUp);
+
+          ctx.fillStyle = '#ffffff';
+          ctx.font = `800 ${activeRatio === '9:16' ? 38 : 30}px "Plus Jakarta Sans", sans-serif`;
+          const tLines = wrap(ctx, sceneHeadline, W - pad * 2 - 64).slice(0, 2);
+          let ty = textBoxY + 96 + slideUp;
+          for (const tl of tLines) {
+            ctx.fillText(tl, pad + 32, ty);
+            ty += activeRatio === '9:16' ? 48 : 38;
           }
+
+          ctx.fillStyle = '#cbd5e1';
+          ctx.font = '500 22px "DM Sans", sans-serif';
+          ctx.fillText(sceneSubline.slice(0, 48), pad + 32, textBoxY + (activeRatio === '9:16' ? 202 : 154) + slideUp);
+          ctx.restore();
         } else {
-          ctx.fillStyle = promptTheme.secondaryGlow;
-          ctx.font = '700 28px "Plus Jakarta Sans", sans-serif';
-          ctx.fillText('KEY HIGHLIGHTS', pad, H * contentTopRatio + slideUp);
-
-          const activeList =
-            customHighlights.length > 0
-              ? customHighlights
-              : bullets.length > 0
-              ? bullets.slice(0, 3)
-              : ['100% Practical Training', 'Experienced Faculty', 'Limited Seats Available'];
-
-          let y = H * (contentTopRatio + 0.07) + slideUp;
-          activeList.forEach((b) => {
-            ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
-            ctx.beginPath();
-            ctx.roundRect(pad, y - 40, W - pad * 2, 98, 18);
-            ctx.fill();
-            ctx.fillStyle = '#ffffff';
-            ctx.font = '600 30px "DM Sans", sans-serif';
-            ctx.fillText(`• ${b.slice(0, 44)}`, pad + 28, y + 16);
-            y += 120;
-          });
+          drawBrandEndCardContent(
+            ctx,
+            pad,
+            footerH,
+            accent,
+            customCtaLabel,
+            elapsedMs,
+            endCardAlpha
+          );
         }
+
+        drawPersistentFooter(ctx, pad, footerH, accent, websiteHandle);
+      }
+
+      // Optional Feature Photo Corner Inset (for Photo Banner / Classroom highlight add-on)
+      const featImg = featureImageRef.current;
+      if (featImg && !isEndCard && activeSceneIndex === 2 && activeStyle !== 'split-screen-storyteller') {
+        const fw = activeRatio === '9:16' ? 280 : 230;
+        const fh = activeRatio === '9:16' ? 195 : 160;
+        const fx = W - pad - fw;
+        const fy = 150;
+        ctx.save();
+        ctx.shadowColor = 'rgba(0,0,0,0.28)';
+        ctx.shadowBlur = 18;
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.roundRect(fx - 6, fy - 6, fw + 12, fh + 12, 16);
+        ctx.fill();
+        ctx.shadowBlur = 0;
+        drawCoverIntoBox(ctx, featImg, fx, fy, fw, fh, 1 + localT * 0.08, 0, 0, 1);
         ctx.restore();
       }
 
-      // 6. Animated Offer Badge (if user added one)
+      // Animated Offer Stamp Badge (if user selected one)
       if (offerBadgeText) {
         drawAnimatedStarburstBadge(
           ctx,
-          W - pad - 104,
-          172,
+          W - pad - 92,
+          140,
           offerBadgeText,
           elapsedMs,
           accent,
           '#b91c1c'
         );
-      }
-
-      // 7. Persistent Business Footer
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.94)';
-      ctx.fillRect(0, H - footerH, W, footerH);
-      ctx.fillStyle = accent;
-      ctx.fillRect(0, H - footerH, W, 5);
-
-      const phoneNum = business.whatsappNumber || business.contactPhone;
-      ctx.fillStyle = '#ffffff';
-      ctx.font = '700 30px "Plus Jakarta Sans", sans-serif';
-      ctx.fillText(`WhatsApp / Call: ${phoneNum}`, pad, H - footerH + 54);
-      ctx.fillStyle = '#cbd5e1';
-      ctx.font = '500 23px "DM Sans", sans-serif';
-      ctx.fillText(business.address.slice(0, 56), pad, H - footerH + 94);
-
-      if (websiteHandle) {
-        drawGlobeIcon(ctx, pad + 12, H - footerH + 132, 11, '#93c5fd');
-        ctx.fillStyle = '#93c5fd';
-        ctx.font = '600 23px "DM Sans", sans-serif';
-        ctx.fillText(websiteHandle.slice(0, 50), pad + 34, H - footerH + 140);
       }
     }
 
@@ -1039,15 +1368,14 @@ export function PromoVideoCanvas({
     cta,
     customPrompt,
     storyBody,
-    scenes,
-    hasMultiSceneMode,
+    effectiveScenes,
+    activeStyle,
     activeRatio,
     enhancements,
     W,
     H,
     DURATION_MS,
     safeDuration,
-    sceneTimeline,
     promptTheme,
     localSeed,
     motionOverride,
@@ -1065,6 +1393,11 @@ export function PromoVideoCanvas({
     setLocalSeed((prev) => prev + Math.floor(17 + Math.random() * 83));
     setMotionOverride('auto');
     onShuffleMotion?.();
+  }
+
+  function handleSelectStyle(nextStyle: VideoVisualStyle) {
+    setInternalStyle(nextStyle);
+    onVideoStyleChange?.(nextStyle);
   }
 
   async function handleExportVideo() {
@@ -1124,7 +1457,7 @@ export function PromoVideoCanvas({
       a.href = url;
       a.download = `${business.name
         .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')}-${safeDuration}s-${activeRatio.replace(':', 'x')}-promo-reel.webm`;
+        .replace(/[^a-z0-9]+/g, '-')}-${safeDuration}s-${activeStyle}-${activeRatio.replace(':', 'x')}.webm`;
       a.click();
       URL.revokeObjectURL(url);
     };
@@ -1140,13 +1473,13 @@ export function PromoVideoCanvas({
 
   const activeSceneIdx = Math.max(
     0,
-    sceneTimeline.findIndex((seg, idx) =>
-      idx === sceneTimeline.length - 1
+    FOUR_SCENE_SEGMENTS.findIndex((seg, idx) =>
+      idx === FOUR_SCENE_SEGMENTS.length - 1
         ? progressDisplay >= seg.start
         : progressDisplay >= seg.start && progressDisplay < seg.end
     )
   );
-  const activeSceneMeta = sceneTimeline[activeSceneIdx];
+  const activeSceneMeta = FOUR_SCENE_SEGMENTS[activeSceneIdx];
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -1166,7 +1499,7 @@ export function PromoVideoCanvas({
           <div className="flex items-center gap-2">
             <Film className="h-4 w-4 text-blue-700" />
             <h4 className="font-display text-sm font-bold text-slate-900">
-              AI Commercial Promo Video ({safeDuration}s · {activeRatio} · {W}×{H})
+              AI Commercial Video ({safeDuration}s · {activeRatio} · {W}×{H})
             </h4>
           </div>
           <span className="text-xs font-mono tabular-nums text-slate-600">
@@ -1174,15 +1507,41 @@ export function PromoVideoCanvas({
           </span>
         </div>
 
+        {/* Video Visual Layout Style Switcher */}
+        <div className="space-y-2">
+          <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
+            <Layers className="h-3.5 w-3.5 text-blue-700" />
+            Video Canvas Layout Style
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+            {VIDEO_STYLE_OPTIONS.map((opt) => {
+              const selected = activeStyle === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  disabled={isRecording}
+                  onClick={() => handleSelectStyle(opt.id)}
+                  className={`rounded-lg border px-3 py-2 text-left transition-colors ${
+                    selected
+                      ? 'border-blue-700 bg-blue-50 text-blue-900'
+                      : 'border-slate-200 bg-slate-50/70 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <div className="text-xs font-bold leading-snug">{opt.label}</div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         {/* Interactive Scrubbable Scene Timeline */}
         <div className="space-y-1.5">
           <div className="flex items-center justify-between text-xs text-slate-600">
             <span className="font-semibold text-blue-700">
-              {activeSceneMeta?.kicker || 'Scene 1'}: {activeSceneMeta?.label || 'Opening'}
+              {activeSceneMeta?.kicker}: {activeSceneMeta?.label}
             </span>
-            <span className="text-slate-500">
-              {hasMultiSceneMode ? '4-Scene Live-Action Cut' : promptTheme.themeName}
-            </span>
+            <span className="text-slate-500">4 Distinct Scene Visuals</span>
           </div>
 
           <div
@@ -1204,7 +1563,7 @@ export function PromoVideoCanvas({
               className="h-full bg-blue-600 transition-[width] duration-75"
               style={{ width: `${Math.min(100, progressDisplay * 100)}%` }}
             />
-            {sceneTimeline.slice(1).map((seg) => (
+            {FOUR_SCENE_SEGMENTS.slice(1).map((seg) => (
               <span
                 key={seg.label}
                 style={{ left: `${seg.start * 100}%` }}
@@ -1249,11 +1608,6 @@ export function PromoVideoCanvas({
             ))}
           </div>
         </div>
-
-        <p className="text-xs text-slate-600 leading-relaxed">
-          Multi-scene commercial sequencing across {safeDuration}s with smooth dissolves, handheld
-          gimbal push-ins, clean lower-third captions, branded end-card, and audio ({activeMood}).
-        </p>
 
         <div className="flex flex-wrap items-center gap-2 pt-1">
           <button
