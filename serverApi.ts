@@ -263,6 +263,8 @@ export function mountApiRoutes(app: Express): void {
   app.post('/api/ai/captions', async (req: Request, res: Response) => {
     try {
       const topic = safeStr(req.body?.topic, 600);
+      const customPrompt = safeStr(req.body?.customPrompt, 800);
+      const variationSeed = Number(req.body?.variationSeed) || Date.now();
       const language = safeStr(req.body?.language, 40) || 'English';
       const tone = safeStr(req.body?.tone, 40) || 'Professional';
       const business = req.body?.business ?? {};
@@ -279,7 +281,7 @@ export function mountApiRoutes(app: Express): void {
       const knowledge = safeStr(business.knowledgeBase, 1200);
 
       const ai = getAiClient();
-      const prompt = `Create 3 distinct, high-converting social media marketing caption variations for Facebook & Instagram.
+      const prompt = `Create 3 distinct, fresh, high-converting social media marketing caption variations for Facebook & Instagram (Variation Run ID: #${variationSeed}).
 
 Business Name: ${businessName}
 Category: ${category}
@@ -288,13 +290,14 @@ Location/Address: ${address || 'India'}
 Business Context / Highlights: ${knowledge || 'Quality services and customer support.'}
 
 Offer / Topic: ${topic}
+${customPrompt ? `User's Custom Scene / Visual & Mood Direction: ${customPrompt}` : ''}
 Language Requirement: ${language} (If Bengali, write natural idiomatic Bengali script; if Bilingual, blend English clarity with Bengali warmth/phrases; if English, write crisp Indian English).
 Tone: ${tone}
 
-For each of the 3 variations, provide:
+For each of the 3 variations, make headlines and copy fresh and uniquely angled (never repeat generic clichés):
 - angle: short label like "Benefit Focused", "Urgency & Offer", or "Story & Trust"
 - headline: punchy hook line (max 12 words)
-- body: 2-3 engaging sentences tailored to local customers
+- body: 2-3 engaging sentences tailored to local customers & matching the visual mood
 - bullets: 3 concise key points or offer highlights
 - cta: clear call-to-action mentioning contact/WhatsApp if phone provided
 - hashtags: 5 relevant local/industry hashtags`;
@@ -336,10 +339,12 @@ For each of the 3 variations, provide:
     }
   });
 
-  // 2. AI Promotional Banner Image Generation
+  // 2. AI Promotional Banner Image Generation (Prompt-Accurate + Unique Variation Seed)
   app.post('/api/ai/image', async (req: Request, res: Response) => {
     try {
       const topic = safeStr(req.body?.topic, 500);
+      const customPrompt = safeStr(req.body?.customPrompt, 800);
+      const variationSeed = Number(req.body?.variationSeed) || Math.floor(Math.random() * 1000000);
       const businessName = safeStr(req.body?.businessName, 140) || 'Local Business';
       const category = safeStr(req.body?.category, 80) || 'Business';
       const tone = safeStr(req.body?.tone, 40) || 'Professional';
@@ -347,33 +352,40 @@ For each of the 3 variations, provide:
       const allowedRatios = new Set(['1:1', '3:4', '4:3', '9:16', '16:9']);
       const safeRatio = allowedRatios.has(aspectRatio) ? aspectRatio : '1:1';
 
-      if (!topic) {
-        res.status(400).json({ error: 'Topic is required to generate an image.' });
+      if (!topic && !customPrompt) {
+        res.status(400).json({ error: 'Topic or custom visual prompt is required to generate an image.' });
         return;
       }
 
-      const ai = getAiClient();
-      const visualPrompt = `Commercial promotional advertising background photograph or clean graphic illustration for a ${category} named "${businessName}". Theme: ${topic}. Mood: ${tone}. Clean modern studio lighting, rich focal composition with subtle clean space at the bottom and top edges so business branding text can be overlaid clearly. No distorted text, no watermarks, high aesthetic clarity.`;
+      const cameraAngles = [
+        'wide editorial studio shot with depth-of-field bokeh',
+        'dynamic three-quarter perspective with rim lighting',
+        'dramatic hero close-up with atmospheric volumetric light rays',
+        'clean overhead angled showcase with sculpted studio shadows',
+        'cinematic architectural framing with warm/cool contrast',
+      ];
+      const chosenFraming = cameraAngles[Math.abs(variationSeed) % cameraAngles.length];
 
-      let response;
-      try {
-        response = await ai.models.generateContent({
-          model: 'gemini-2.5-flash-image',
-          contents: {
-            parts: [{ text: visualPrompt }],
-          },
-          config: {
-            imageConfig: {
-              aspectRatio: safeRatio,
-            },
-          },
-        });
-      } catch (primaryErr) {
-        const status = getErrorStatus(primaryErr);
-        const msg = getErrorMessage(primaryErr);
-        if (status === 404 || status === 503 || msg.includes('NOT_FOUND') || msg.includes('high demand')) {
+      const ai = getAiClient();
+      const visualPrompt = `High-resolution commercial advertising artwork / photograph for a ${category} named "${businessName}".
+Primary Subject & Offer Topic: ${topic || customPrompt}.
+${customPrompt ? `EXACT SCENE, MOOD, SUBJECT & COLOR DIRECTION (follow strictly; if written in Bengali or Hindi, interpret its visual meaning accurately): ${customPrompt}.` : ''}
+Mood & Tone: ${tone}.
+Composition & Unique Art Direction (Variation #${variationSeed}): ${chosenFraming}. Leave clean breathing space for headline and branding overlays. Zero garbled text, zero random letters, zero watermarks, ultra-sharp commercial quality.`;
+
+      const imageModels = [
+        'gemini-3.1-flash-lite-image',
+        'gemini-2.5-flash-image',
+        'gemini-nano-banana-2.1',
+      ];
+
+      let response: Awaited<ReturnType<typeof ai.models.generateContent>> | undefined;
+      let lastImgErr: unknown;
+
+      for (const imgModel of imageModels) {
+        try {
           response = await ai.models.generateContent({
-            model: 'gemini-3.1-flash-lite-image',
+            model: imgModel,
             contents: {
               parts: [{ text: visualPrompt }],
             },
@@ -383,9 +395,20 @@ For each of the 3 variations, provide:
               },
             },
           });
-        } else {
-          throw primaryErr;
+          const hasImg = (response.candidates?.[0]?.content?.parts ?? []).some(
+            (p) => Boolean(p.inlineData?.data)
+          );
+          if (hasImg) break;
+        } catch (err) {
+          lastImgErr = err;
+          if (!isRetryableGeminiError(err)) {
+            throw err;
+          }
         }
+      }
+
+      if (!response) {
+        throw lastImgErr ?? new Error('Unable to generate image right now.');
       }
 
       let imageUrl = '';
@@ -399,7 +422,7 @@ For each of the 3 variations, provide:
 
       if (!imageUrl) {
         res.status(502).json({
-          error: 'The image model did not return image bytes for this prompt. Please refine the topic and try again.',
+          error: 'The image model did not return image bytes for this prompt. Please refine the prompt and try again.',
         });
         return;
       }

@@ -71,6 +71,8 @@ function shouldFallback(err: unknown): boolean {
 export const apiService = {
   async generateCaptions(params: {
     topic: string;
+    customPrompt?: string;
+    variationSeed?: number;
     language: ContentLanguage;
     tone: ContentTone;
     business: BusinessProfile;
@@ -99,6 +101,8 @@ export const apiService = {
 
   async generatePosterImage(params: {
     topic: string;
+    customPrompt?: string;
+    variationSeed?: number;
     businessName: string;
     category: string;
     tone: string;

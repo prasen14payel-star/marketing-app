@@ -1,16 +1,100 @@
 import { useEffect, useRef, useState } from 'react';
-import { Download, Send, Sliders } from 'lucide-react';
-import type { BusinessProfile, CreativeEnhancements, CreativeFormatRatio } from '../types';
+import { Download, Send, Shuffle, Sliders, Sparkles } from 'lucide-react';
+import type {
+  BadgePlacement,
+  BusinessProfile,
+  CreativeEnhancements,
+  CreativeFormatRatio,
+  TypographyPairing,
+} from '../types';
+import {
+  derivePromptTheme,
+  generateDynamicPromptBackdrop,
+} from '../services/dynamicBackdropGenerator';
 import { PRESET_BACKDROPS } from '../services/festivalData';
 import { JIT_DEFAULT_LOGO_URL } from '../services/storageService';
 
-export type OverlayLayout = 'bottom-bar' | 'top-bottom' | 'floating-card' | 'corner-badge';
+export type OverlayLayout =
+  | 'bottom-bar'
+  | 'top-bottom'
+  | 'floating-card'
+  | 'corner-badge'
+  | 'split-showcase'
+  | 'diagonal-modern'
+  | 'cinematic-spotlight'
+  | 'glassmorphism-card'
+  | 'bold-magazine'
+  | 'neon-tech';
+
+export const OVERLAY_LAYOUT_OPTIONS: ReadonlyArray<{ id: OverlayLayout; label: string }> = [
+  { id: 'bottom-bar', label: 'Bottom Bar' },
+  { id: 'top-bottom', label: 'Top & Bottom' },
+  { id: 'floating-card', label: 'Floating Card' },
+  { id: 'corner-badge', label: 'Corner Logo' },
+  { id: 'split-showcase', label: 'Split Showcase' },
+  { id: 'diagonal-modern', label: 'Diagonal Modern' },
+  { id: 'cinematic-spotlight', label: 'Cinematic Spotlight' },
+  { id: 'glassmorphism-card', label: 'Glassmorphism Card' },
+  { id: 'bold-magazine', label: 'Bold Magazine' },
+  { id: 'neon-tech', label: 'Neon Tech' },
+];
+
+const TYPOGRAPHY_OPTIONS: ReadonlyArray<{
+  id: TypographyPairing;
+  label: string;
+  headlineFont: string;
+  bodyFont: string;
+}> = [
+  {
+    id: 'modern-jakarta',
+    label: 'Modern Sans',
+    headlineFont: '"Plus Jakarta Sans", sans-serif',
+    bodyFont: '"DM Sans", sans-serif',
+  },
+  {
+    id: 'editorial-serif',
+    label: 'Editorial Serif',
+    headlineFont: 'Georgia, "Times New Roman", serif',
+    bodyFont: '"DM Sans", sans-serif',
+  },
+  {
+    id: 'tech-mono',
+    label: 'Tech Studio',
+    headlineFont: '"Plus Jakarta Sans", sans-serif',
+    bodyFont: '"JetBrains Mono", monospace',
+  },
+  {
+    id: 'bold-condensed',
+    label: 'Bold Poster',
+    headlineFont: '"Plus Jakarta Sans", Impact, sans-serif',
+    bodyFont: '"DM Sans", sans-serif',
+  },
+];
+
+const BADGE_PLACEMENTS: ReadonlyArray<{ id: BadgePlacement; label: string }> = [
+  { id: 'top-right', label: 'Top Right' },
+  { id: 'top-left', label: 'Top Left' },
+  { id: 'bottom-right', label: 'Bottom Right' },
+  { id: 'top-center', label: 'Top Center' },
+];
+
+const STYLE_PALETTES = [
+  { accent: '#2563eb', text: '#ffffff' },
+  { accent: '#f59e0b', text: '#fffbeb' },
+  { accent: '#10b981', text: '#ecfdf5' },
+  { accent: '#06b6d4', text: '#ecfeff' },
+  { accent: '#e11d48', text: '#ffffff' },
+  { accent: '#7c3aed', text: '#f5f3ff' },
+  { accent: '#ea580c', text: '#fff7ed' },
+] as const;
 
 interface BrandOverlayCanvasProps {
   business: BusinessProfile;
   imageUrl: string;
   headline: string;
   subtext: string;
+  customPrompt?: string;
+  generationSeed?: number;
   enhancements?: CreativeEnhancements;
   onAspectChange?: (ratio: CreativeFormatRatio) => void;
   onImageBackdropChange?: (url: string) => void;
@@ -22,13 +106,19 @@ export function BrandOverlayCanvas({
   imageUrl,
   headline,
   subtext,
+  customPrompt,
+  generationSeed = 0,
   enhancements,
   onAspectChange,
   onImageBackdropChange,
   onExportForSocial,
 }: BrandOverlayCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const lastAppliedSeedRef = useRef<number>(generationSeed);
+
   const [layout, setLayout] = useState<OverlayLayout>('bottom-bar');
+  const [typography, setTypography] = useState<TypographyPairing>('modern-jakarta');
+  const [badgePlacement, setBadgePlacement] = useState<BadgePlacement>('top-right');
   const [overlayText, setOverlayText] = useState(headline);
   const [overlaySubtext, setOverlaySubtext] = useState(subtext);
   const [textColor, setTextColor] = useState('#ffffff');
@@ -51,14 +141,48 @@ export function BrandOverlayCanvas({
   }, [subtext]);
 
   useEffect(() => {
-    setAccentColor(business.brandColor || '#1d4ed8');
-  }, [business.brandColor]);
-
-  useEffect(() => {
     if (enhancements?.aspectRatio) {
       setLocalRatio(enhancements.aspectRatio);
     }
   }, [enhancements?.aspectRatio]);
+
+  function applyFreshStyleFromSeed(seedNum: number) {
+    const promptTheme = derivePromptTheme({
+      topic: headline,
+      customPrompt,
+      category: business.category,
+      brandColor: business.brandColor,
+      seed: seedNum,
+    });
+
+    // Pick a fresh layout never equal to the current one
+    const freshLayouts = OVERLAY_LAYOUT_OPTIONS.map((o) => o.id).filter((id) => id !== layout);
+    const chosenLayout = freshLayouts[Math.abs(seedNum) % freshLayouts.length];
+
+    const typoPool = TYPOGRAPHY_OPTIONS.map((t) => t.id).filter((id) => id !== typography);
+    const chosenTypo = typoPool[Math.abs(seedNum * 3) % typoPool.length];
+
+    const badgePool = BADGE_PLACEMENTS.map((b) => b.id).filter((id) => id !== badgePlacement);
+    const chosenBadge = badgePool[Math.abs(seedNum * 7) % badgePool.length];
+
+    // Blend prompt-matched accent with curated palette variety
+    const paletteChoice = STYLE_PALETTES[Math.abs(seedNum * 5) % STYLE_PALETTES.length];
+    const usePromptTheme = Math.abs(seedNum) % 2 === 0;
+
+    setLayout(chosenLayout);
+    setTypography(chosenTypo);
+    setBadgePlacement(chosenBadge);
+    setAccentColor(usePromptTheme ? promptTheme.accentColor : paletteChoice.accent);
+    setTextColor(usePromptTheme ? promptTheme.textColor : paletteChoice.text);
+  }
+
+  // Automatically vary layout, typography, badge placement, and color palette on every new generation
+  useEffect(() => {
+    if (generationSeed > 0 && generationSeed !== lastAppliedSeedRef.current) {
+      lastAppliedSeedRef.current = generationSeed;
+      applyFreshStyleFromSeed(generationSeed);
+    }
+  }, [generationSeed]);
 
   useEffect(() => {
     let cancelled = false;
@@ -69,6 +193,9 @@ export function BrandOverlayCanvas({
 
     canvas.width = W;
     canvas.height = H;
+
+    const typoConfig =
+      TYPOGRAPHY_OPTIONS.find((t) => t.id === typography) || TYPOGRAPHY_OPTIONS[0];
 
     function loadImg(src: string): Promise<HTMLImageElement | null> {
       return new Promise((resolve) => {
@@ -115,11 +242,10 @@ export function BrandOverlayCanvas({
       context.translate(cx, cy);
       context.rotate(-0.14);
 
-      // Multi-point starburst polygon
       const points = 16;
-      const outerR = 112;
-      const innerR = 92;
-      context.shadowColor = 'rgba(0, 0, 0, 0.45)';
+      const outerR = 104;
+      const innerR = 86;
+      context.shadowColor = 'rgba(0, 0, 0, 0.48)';
       context.shadowBlur = 24;
       context.shadowOffsetY = 10;
 
@@ -147,25 +273,26 @@ export function BrandOverlayCanvas({
       context.strokeStyle = '#fef08a';
       context.stroke();
 
-      // Inner crisp ring
       context.beginPath();
       context.arc(0, 0, innerR - 10, 0, Math.PI * 2);
       context.strokeStyle = 'rgba(255,255,255,0.45)';
       context.lineWidth = 2;
       context.stroke();
 
-      // Badge text
       context.fillStyle = '#ffffff';
       context.textAlign = 'center';
       context.textBaseline = 'middle';
       const words = label.trim().toUpperCase().split(/\s+/);
       if (words.length >= 2 && label.length > 9) {
-        context.font = '800 24px "Plus Jakarta Sans", sans-serif';
+        context.font = `800 22px ${typoConfig.headlineFont}`;
         const mid = Math.ceil(words.length / 2);
-        context.fillText(words.slice(0, mid).join(' '), 0, -14);
-        context.fillText(words.slice(mid).join(' '), 0, 16);
+        context.fillText(words.slice(0, mid).join(' '), 0, -13);
+        context.fillText(words.slice(mid).join(' '), 0, 15);
       } else {
-        context.font = label.length > 9 ? '800 23px "Plus Jakarta Sans", sans-serif' : '800 28px "Plus Jakarta Sans", sans-serif';
+        context.font =
+          label.length > 9
+            ? `800 21px ${typoConfig.headlineFont}`
+            : `800 26px ${typoConfig.headlineFont}`;
         context.fillText(label.toUpperCase(), 0, 0);
       }
       context.restore();
@@ -207,8 +334,32 @@ export function BrandOverlayCanvas({
       ]);
       if (cancelled) return;
 
-      // 1. Background cover
-      if (bgImg) {
+      // 1. Background cover (or Split Showcase top/left visual framing)
+      if (layout === 'split-showcase') {
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(0, 0, W, H);
+        const visualH = activeRatio === '9:16' ? Math.round(H * 0.44) : Math.round(H * 0.46);
+        if (bgImg) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(0, 0, W, visualH);
+          ctx.clip();
+          const scale = Math.max(W / bgImg.width, visualH / bgImg.height);
+          const dw = bgImg.width * scale;
+          const dh = bgImg.height * scale;
+          ctx.drawImage(bgImg, (W - dw) / 2, (visualH - dh) / 2, dw, dh);
+          ctx.restore();
+        } else {
+          const grad = ctx.createLinearGradient(0, 0, W, visualH);
+          grad.addColorStop(0, '#0f172a');
+          grad.addColorStop(1, accentColor);
+          ctx.fillStyle = grad;
+          ctx.fillRect(0, 0, W, visualH);
+        }
+        // Crisp angled divider line
+        ctx.fillStyle = accentColor;
+        ctx.fillRect(0, visualH - 6, W, 10);
+      } else if (bgImg) {
         const scale = Math.max(W / bgImg.width, H / bgImg.height);
         const dw = bgImg.width * scale;
         const dh = bgImg.height * scale;
@@ -229,11 +380,11 @@ export function BrandOverlayCanvas({
       const customCtaLabel = enhancements?.ctaLabel?.trim() || '';
       const websiteHandle = enhancements?.websiteHandle?.trim() || '';
 
-      // 2. Measured contrast scrim
+      // 2. Style-specific Scrim & Atmospheric Framing
       if (layout === 'bottom-bar') {
         const scrim = ctx.createLinearGradient(0, H * 0.28, 0, H);
         scrim.addColorStop(0, 'rgba(15, 23, 42, 0.08)');
-        scrim.addColorStop(0.5, 'rgba(15, 23, 42, 0.76)');
+        scrim.addColorStop(0.5, 'rgba(15, 23, 42, 0.78)');
         scrim.addColorStop(1, 'rgba(15, 23, 42, 0.96)');
         ctx.fillStyle = scrim;
         ctx.fillRect(0, 0, W, H);
@@ -251,10 +402,74 @@ export function BrandOverlayCanvas({
         bottomGrad.addColorStop(1, 'rgba(15, 23, 42, 0.96)');
         ctx.fillStyle = bottomGrad;
         ctx.fillRect(0, H - bottomH - 80, W, bottomH + 80);
-      } else if (layout === 'floating-card') {
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.36)';
+      } else if (layout === 'floating-card' || layout === 'glassmorphism-card') {
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.34)';
         ctx.fillRect(0, 0, W, H);
-      } else {
+      } else if (layout === 'diagonal-modern') {
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(0, H * 0.42);
+        ctx.lineTo(W, H * 0.31);
+        ctx.lineTo(W, H);
+        ctx.lineTo(0, H);
+        ctx.closePath();
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.93)';
+        ctx.fill();
+        ctx.strokeStyle = accentColor;
+        ctx.lineWidth = 8;
+        ctx.beginPath();
+        ctx.moveTo(0, H * 0.42);
+        ctx.lineTo(W, H * 0.31);
+        ctx.stroke();
+        ctx.restore();
+      } else if (layout === 'cinematic-spotlight') {
+        const radial = ctx.createRadialGradient(
+          W / 2,
+          H * 0.34,
+          60,
+          W / 2,
+          H * 0.45,
+          H * 0.72
+        );
+        radial.addColorStop(0, 'rgba(15, 23, 42, 0.12)');
+        radial.addColorStop(0.65, 'rgba(15, 23, 42, 0.78)');
+        radial.addColorStop(1, 'rgba(2, 6, 23, 0.97)');
+        ctx.fillStyle = radial;
+        ctx.fillRect(0, 0, W, H);
+      } else if (layout === 'bold-magazine') {
+        const scrim = ctx.createLinearGradient(0, 0, 0, H);
+        scrim.addColorStop(0, 'rgba(15, 23, 42, 0.55)');
+        scrim.addColorStop(0.42, 'rgba(15, 23, 42, 0.25)');
+        scrim.addColorStop(0.75, 'rgba(15, 23, 42, 0.94)');
+        scrim.addColorStop(1, 'rgba(15, 23, 42, 0.98)');
+        ctx.fillStyle = scrim;
+        ctx.fillRect(0, 0, W, H);
+
+        // Magazine cover frame rule
+        ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+        ctx.lineWidth = 3;
+        ctx.strokeRect(28, 28, W - 56, H - 56);
+      } else if (layout === 'neon-tech') {
+        ctx.fillStyle = 'rgba(2, 6, 23, 0.62)';
+        ctx.fillRect(0, 0, W, H);
+
+        // Subtle tech grid + neon border glow
+        ctx.save();
+        ctx.strokeStyle = `${accentColor}30`;
+        ctx.lineWidth = 1;
+        for (let gx = 0; gx < W; gx += 72) {
+          ctx.beginPath();
+          ctx.moveTo(gx, 0);
+          ctx.lineTo(gx, H);
+          ctx.stroke();
+        }
+        ctx.shadowColor = accentColor;
+        ctx.shadowBlur = 22;
+        ctx.strokeStyle = accentColor;
+        ctx.lineWidth = 4;
+        ctx.strokeRect(32, 32, W - 64, H - 64);
+        ctx.restore();
+      } else if (layout === 'corner-badge') {
         const scrim = ctx.createLinearGradient(0, H * 0.38, 0, H);
         scrim.addColorStop(0, 'rgba(15, 23, 42, 0.05)');
         scrim.addColorStop(1, 'rgba(15, 23, 42, 0.94)');
@@ -262,11 +477,12 @@ export function BrandOverlayCanvas({
         ctx.fillRect(0, 0, W, H);
       }
 
-      // 3. Top Header Brand Strip / Logo
+      // 3. Top Header Brand Strip / Logo (auto-avoids badge if badge is top-left)
       const pad = 64;
+      const logoOnRight = layout === 'corner-badge' || badgePlacement === 'top-left';
       if (logoImg) {
-        const logoSize = 96;
-        const lx = layout === 'corner-badge' ? W - pad - logoSize : pad;
+        const logoSize = 94;
+        const lx = logoOnRight ? W - pad - logoSize : pad;
         const ly = pad;
         ctx.save();
         ctx.shadowColor = 'rgba(0,0,0,0.35)';
@@ -280,31 +496,36 @@ export function BrandOverlayCanvas({
         ctx.restore();
       }
 
-      if (layout === 'top-bottom') {
+      if (layout === 'top-bottom' || layout === 'bold-magazine') {
         ctx.fillStyle = textColor;
-        ctx.font = '700 36px "Plus Jakarta Sans", sans-serif';
-        const textStartX = logoImg ? pad + 130 : pad;
-        ctx.fillText(business.name.slice(0, 32), textStartX, pad + 44);
+        ctx.font = `700 34px ${typoConfig.headlineFont}`;
+        const textStartX = !logoOnRight && logoImg ? pad + 126 : pad;
+        ctx.fillText(business.name.slice(0, 32), textStartX, pad + 42);
         ctx.fillStyle = '#cbd5e1';
-        ctx.font = '500 22px "DM Sans", sans-serif';
-        ctx.fillText(business.category, textStartX, pad + 80);
+        ctx.font = `500 22px ${typoConfig.bodyFont}`;
+        ctx.fillText(business.category, textStartX, pad + 76);
       }
 
-      // 4. Optional Feature / Product Showcase Photo inside angled studio frame
+      // 4. Optional Feature / Product Showcase Photo
       if (featureImg) {
         ctx.save();
-        const frameW = activeRatio === '9:16' ? 680 : 390;
-        const frameH = activeRatio === '9:16' ? 460 : 280;
-        const frameCenterX = activeRatio === '9:16' ? W / 2 : W - pad - frameW / 2 - 12;
+        const frameW = activeRatio === '9:16' ? 660 : 380;
+        const frameH = activeRatio === '9:16' ? 440 : 270;
+        const frameCenterX =
+          activeRatio === '9:16'
+            ? W / 2
+            : logoOnRight
+            ? pad + frameW / 2 + 12
+            : W - pad - frameW / 2 - 12;
         const frameCenterY =
           activeRatio === '9:16'
-            ? 490
-            : layout === 'top-bottom'
-            ? 340
-            : 250;
+            ? 470
+            : layout === 'top-bottom' || layout === 'split-showcase'
+            ? 320
+            : 255;
 
         ctx.translate(frameCenterX, frameCenterY);
-        ctx.rotate(activeRatio === '9:16' ? -0.025 : 0.045);
+        ctx.rotate(activeRatio === '9:16' ? -0.025 : 0.04);
 
         ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
         ctx.shadowBlur = 32;
@@ -329,25 +550,26 @@ export function BrandOverlayCanvas({
       }
 
       // 5. Measure dynamic vertical layout from bottom up so highlights & CTA never overflow
-      const contentX = layout === 'floating-card' ? 104 : pad;
-      const maxTextW = layout === 'floating-card' ? W - 208 : W - pad * 2;
-      const headlineSize = Math.round((activeRatio === '9:16' ? 60 : 52) * fontScale);
+      const isCardLayout = layout === 'floating-card' || layout === 'glassmorphism-card';
+      const contentX = isCardLayout ? 104 : pad;
+      const maxTextW = isCardLayout ? W - 208 : W - pad * 2;
+      const headlineSize = Math.round((activeRatio === '9:16' ? 58 : 50) * fontScale);
 
-      ctx.font = `800 ${headlineSize}px "Plus Jakarta Sans", sans-serif`;
+      ctx.font = `800 ${headlineSize}px ${typoConfig.headlineFont}`;
       const headlineLines = wrapLines(ctx, overlayText || business.name, maxTextW).slice(0, 3);
       const headlineBlockH = headlineLines.length * Math.round(headlineSize * 1.18);
 
-      ctx.font = `500 ${Math.round(25 * fontScale)}px "DM Sans", sans-serif`;
+      ctx.font = `500 ${Math.round(24 * fontScale)}px ${typoConfig.bodyFont}`;
       const subLines = overlaySubtext.trim()
         ? wrapLines(ctx, overlaySubtext, maxTextW).slice(0, 2)
         : [];
-      const subBlockH = subLines.length > 0 ? 12 + subLines.length * Math.round(33 * fontScale) : 0;
+      const subBlockH = subLines.length > 0 ? 12 + subLines.length * Math.round(32 * fontScale) : 0;
 
       const highlightsBlockH = activeHighlights.length > 0 ? 22 + activeHighlights.length * 48 : 0;
       const ctaBlockH = customCtaLabel ? 92 : 0;
 
       const footerHeight = websiteHandle ? 132 : 104;
-      const footerTopY = H - (layout === 'floating-card' ? 64 : 40) - footerHeight;
+      const footerTopY = H - (isCardLayout ? 64 : 44) - footerHeight;
 
       const contentBottomY = footerTopY - 24;
       const totalStackH = headlineBlockH + subBlockH + highlightsBlockH + ctaBlockH;
@@ -363,43 +585,74 @@ export function BrandOverlayCanvas({
         ctx.strokeStyle = accentColor;
         ctx.lineWidth = 4;
         ctx.stroke();
+      } else if (layout === 'glassmorphism-card') {
+        const cardTop = Math.max(220, cursorY - headlineSize - 52);
+        const cardH = H - 56 - cardTop;
+        ctx.save();
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.68)';
+        ctx.beginPath();
+        ctx.roundRect(64, cardTop, W - 128, cardH, 32);
+        ctx.fill();
+        const sheen = ctx.createLinearGradient(64, cardTop, W - 64, cardTop + cardH);
+        sheen.addColorStop(0, 'rgba(255,255,255,0.16)');
+        sheen.addColorStop(0.5, 'rgba(255,255,255,0.04)');
+        sheen.addColorStop(1, `${accentColor}30`);
+        ctx.fillStyle = sheen;
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.36)';
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
+        ctx.restore();
       }
 
-      // Accent bar above headline
-      ctx.fillStyle = accentColor;
-      ctx.fillRect(contentX, cursorY - headlineSize - 18, 92, 8);
+      // Accent rule / Left magazine bar above headline
+      if (layout === 'bold-magazine') {
+        ctx.fillStyle = accentColor;
+        ctx.fillRect(contentX - 18, cursorY - headlineSize + 4, 8, headlineBlockH);
+      } else {
+        ctx.fillStyle = accentColor;
+        ctx.fillRect(contentX, cursorY - headlineSize - 18, 96, 8);
+      }
 
       // Headline
       ctx.fillStyle = textColor;
-      ctx.font = `800 ${headlineSize}px "Plus Jakarta Sans", sans-serif`;
+      ctx.font = `800 ${headlineSize}px ${typoConfig.headlineFont}`;
+      if (layout === 'neon-tech') {
+        ctx.save();
+        ctx.shadowColor = accentColor;
+        ctx.shadowBlur = 16;
+      }
       for (const line of headlineLines) {
         ctx.fillText(line, contentX, cursorY);
         cursorY += Math.round(headlineSize * 1.18);
+      }
+      if (layout === 'neon-tech') {
+        ctx.restore();
       }
 
       // Subtext
       if (subLines.length > 0) {
         ctx.fillStyle = '#e2e8f0';
-        ctx.font = `500 ${Math.round(25 * fontScale)}px "DM Sans", sans-serif`;
+        ctx.font = `500 ${Math.round(24 * fontScale)}px ${typoConfig.bodyFont}`;
         cursorY += 8;
         for (const sLine of subLines) {
           ctx.fillText(sLine, contentX, cursorY);
-          cursorY += Math.round(33 * fontScale);
+          cursorY += Math.round(32 * fontScale);
         }
       }
 
-      // 6. Optional 3 Quick Key Highlights (glowing checkmark pills)
+      // 6. Optional 3 Quick Key Highlights
       if (activeHighlights.length > 0) {
         cursorY += 16;
         for (const hl of activeHighlights) {
           ctx.save();
-          ctx.font = '600 22px "DM Sans", sans-serif';
+          ctx.font = `600 22px ${typoConfig.bodyFont}`;
           const pillTextW = Math.min(maxTextW - 60, ctx.measureText(hl).width);
           const pillW = pillTextW + 64;
           const pillH = 38;
           const pillY = cursorY - 26;
 
-          ctx.shadowColor = 'rgba(16, 185, 129, 0.38)';
+          ctx.shadowColor = `${accentColor}44`;
           ctx.shadowBlur = 12;
           ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
           ctx.beginPath();
@@ -407,12 +660,11 @@ export function BrandOverlayCanvas({
           ctx.fill();
 
           ctx.shadowBlur = 0;
-          ctx.strokeStyle = 'rgba(52, 211, 153, 0.72)';
+          ctx.strokeStyle = layout === 'neon-tech' ? accentColor : 'rgba(52, 211, 153, 0.72)';
           ctx.lineWidth = 1.8;
           ctx.stroke();
 
-          // Checkmark circle
-          ctx.fillStyle = '#10b981';
+          ctx.fillStyle = layout === 'neon-tech' ? accentColor : '#10b981';
           ctx.beginPath();
           ctx.arc(contentX + 20, pillY + pillH / 2, 10, 0, Math.PI * 2);
           ctx.fill();
@@ -436,13 +688,12 @@ export function BrandOverlayCanvas({
       if (customCtaLabel) {
         cursorY += 12;
         ctx.save();
-        ctx.font = '800 26px "Plus Jakarta Sans", sans-serif';
+        ctx.font = `800 25px ${typoConfig.headlineFont}`;
         const btnText = `${customCtaLabel.toUpperCase()}  →`;
         const btnW = Math.min(maxTextW, Math.max(250, ctx.measureText(btnText).width + 64));
         const btnH = 58;
         const btnY = cursorY - 32;
 
-        // 3D bottom lip shadow
         ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
         ctx.shadowBlur = 18;
         ctx.shadowOffsetY = 8;
@@ -456,14 +707,13 @@ export function BrandOverlayCanvas({
         ctx.shadowOffsetY = 0;
 
         const ctaGrad = ctx.createLinearGradient(contentX, btnY, contentX + btnW, btnY + btnH);
-        ctaGrad.addColorStop(0, '#f59e0b');
+        ctaGrad.addColorStop(0, accentColor);
         ctaGrad.addColorStop(1, '#ea580c');
         ctx.fillStyle = ctaGrad;
         ctx.beginPath();
         ctx.roundRect(contentX, btnY, btnW, btnH, 16);
         ctx.fill();
 
-        // Specular highlight top border
         ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
         ctx.lineWidth = 2;
         ctx.stroke();
@@ -473,8 +723,8 @@ export function BrandOverlayCanvas({
         ctx.restore();
       }
 
-      // 8. Business Footer Bar (Name, Phone, Address, Optional Website/Social Handle)
-      ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+      // 8. Business Footer Bar
+      ctx.strokeStyle = 'rgba(255,255,255,0.24)';
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.moveTo(contentX, footerTopY);
@@ -482,14 +732,14 @@ export function BrandOverlayCanvas({
       ctx.stroke();
 
       ctx.fillStyle = '#ffffff';
-      ctx.font = '700 26px "Plus Jakarta Sans", sans-serif';
+      ctx.font = `700 26px ${typoConfig.headlineFont}`;
       const phoneLabel = business.whatsappNumber || business.contactPhone;
       const brandLabel =
         layout === 'top-bottom' ? `Call / WhatsApp: ${phoneLabel}` : business.name;
       ctx.fillText(brandLabel.slice(0, 44), contentX, footerTopY + 38);
 
       ctx.fillStyle = '#cbd5e1';
-      ctx.font = '500 22px "DM Sans", sans-serif';
+      ctx.font = `500 22px ${typoConfig.bodyFont}`;
       const contactLine =
         layout === 'top-bottom'
           ? business.address
@@ -499,15 +749,21 @@ export function BrandOverlayCanvas({
       if (websiteHandle) {
         drawGlobeIcon(ctx, contentX + 10, footerTopY + 104, 10, '#93c5fd');
         ctx.fillStyle = '#93c5fd';
-        ctx.font = '600 21px "DM Sans", sans-serif';
+        ctx.font = `600 21px ${typoConfig.bodyFont}`;
         ctx.fillText(websiteHandle.slice(0, 48), contentX + 30, footerTopY + 111);
       }
 
-      // 9. Optional 3D Corner Starburst Offer Badge (drawn last so it pops on top cleanly)
+      // 9. Optional 3D Offer Starburst Badge (respects auto-varied or user-selected placement)
       if (offerBadgeText) {
-        const badgeX = layout === 'corner-badge' ? pad + 118 : W - pad - 118;
-        const badgeY = pad + 118;
-        drawStarburstBadge(ctx, badgeX, badgeY, offerBadgeText);
+        const badgePos =
+          badgePlacement === 'top-left'
+            ? { x: pad + 110, y: pad + 110 }
+            : badgePlacement === 'bottom-right'
+            ? { x: W - pad - 110, y: footerTopY - 115 }
+            : badgePlacement === 'top-center'
+            ? { x: W / 2, y: pad + 106 }
+            : { x: W - pad - 110, y: pad + 110 };
+        drawStarburstBadge(ctx, badgePos.x, badgePos.y, offerBadgeText);
       }
     }
 
@@ -521,6 +777,8 @@ export function BrandOverlayCanvas({
     overlayText,
     overlaySubtext,
     layout,
+    typography,
+    badgePlacement,
     textColor,
     accentColor,
     fontScale,
@@ -551,6 +809,21 @@ export function BrandOverlayCanvas({
     onAspectChange?.(ratio);
   }
 
+  function handleGenerateFreshProceduralArt() {
+    if (!onImageBackdropChange) return;
+    const freshUrl = generateDynamicPromptBackdrop({
+      topic: overlayText || headline,
+      customPrompt,
+      category: business.category,
+      brandColor: accentColor,
+      aspectRatio: activeRatio,
+      seed: Date.now() + Math.floor(Math.random() * 100000),
+    });
+    if (freshUrl) {
+      onImageBackdropChange(freshUrl);
+    }
+  }
+
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
       <div className="lg:col-span-7 bg-slate-900 rounded-xl p-4 flex items-center justify-center border border-slate-200">
@@ -565,57 +838,96 @@ export function BrandOverlayCanvas({
       </div>
 
       <div className="lg:col-span-5 space-y-4 rounded-xl border border-slate-200 bg-white p-5">
-        <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
           <div className="flex items-center gap-2">
             <Sliders className="h-4 w-4 text-blue-700" />
             <h4 className="font-display text-sm font-bold text-slate-900">
               Brand Overlay Studio ({activeRatio})
             </h4>
           </div>
-          <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-0.5 text-[11px] font-semibold">
-            {(['1:1', '9:16'] as const).map((r) => (
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => applyFreshStyleFromSeed(Date.now() + Math.floor(Math.random() * 9999))}
+              className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-blue-800 hover:bg-blue-100"
+              title="Randomize layout, font, badge & colors"
+            >
+              <Shuffle className="h-3 w-3" />
+              Shuffle Style
+            </button>
+            <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-0.5 text-[11px] font-semibold">
+              {(['1:1', '9:16'] as const).map((r) => (
+                <button
+                  key={r}
+                  type="button"
+                  onClick={() => handleSelectRatio(r)}
+                  className={`rounded-md px-2 py-1 transition-colors ${
+                    activeRatio === r
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {r}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+            Overlay Layout Style (Auto-Varied on Generate)
+          </label>
+          <div className="grid grid-cols-2 gap-1.5 max-h-44 overflow-y-auto pr-0.5">
+            {OVERLAY_LAYOUT_OPTIONS.map((opt) => (
               <button
-                key={r}
+                key={opt.id}
                 type="button"
-                onClick={() => handleSelectRatio(r)}
-                className={`rounded-md px-2 py-1 transition-colors ${
-                  activeRatio === r
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
+                onClick={() => setLayout(opt.id)}
+                className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold text-left truncate transition-colors ${
+                  layout === opt.id
+                    ? 'border-blue-700 bg-blue-50 text-blue-800'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                 }`}
               >
-                {r}
+                {opt.label}
               </button>
             ))}
           </div>
         </div>
 
-        <div>
-          <label className="block text-xs font-semibold text-slate-700 mb-1">
-            Overlay Layout Position
-          </label>
-          <div className="grid grid-cols-2 gap-2">
-            {(
-              [
-                ['bottom-bar', 'Bottom Bar'],
-                ['top-bottom', 'Top & Bottom'],
-                ['floating-card', 'Floating Card'],
-                ['corner-badge', 'Corner Logo'],
-              ] as const
-            ).map(([val, label]) => (
-              <button
-                key={val}
-                type="button"
-                onClick={() => setLayout(val)}
-                className={`rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
-                  layout === val
-                    ? 'border-blue-700 bg-blue-50 text-blue-800'
-                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
+        <div className="grid grid-cols-2 gap-2.5">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              Typography Pairing
+            </label>
+            <select
+              value={typography}
+              onChange={(e) => setTypography(e.target.value as TypographyPairing)}
+              className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+            >
+              {TYPOGRAPHY_OPTIONS.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              Badge Placement
+            </label>
+            <select
+              value={badgePlacement}
+              onChange={(e) => setBadgePlacement(e.target.value as BadgePlacement)}
+              className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+            >
+              {BADGE_PLACEMENTS.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.label}
+                </option>
+              ))}
+            </select>
           </div>
         </div>
 
@@ -644,10 +956,20 @@ export function BrandOverlayCanvas({
         </div>
 
         {onImageBackdropChange && (
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
-              Switch Visual Backdrop
-            </label>
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <label className="block text-xs font-semibold text-slate-700">
+                Backdrop Options
+              </label>
+              <button
+                type="button"
+                onClick={handleGenerateFreshProceduralArt}
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-700 hover:underline"
+              >
+                <Sparkles className="h-3 w-3" />
+                Fresh Prompt Artwork
+              </button>
+            </div>
             <div className="grid grid-cols-3 gap-2">
               {PRESET_BACKDROPS.map((item) => (
                 <button

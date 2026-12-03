@@ -448,13 +448,16 @@ Return ONLY a valid JSON array of objects with keys: "name", "handle", "accountT
 
   async generateCaptions(params: {
     topic: string;
+    customPrompt?: string;
+    variationSeed?: number;
     language: ContentLanguage;
     tone: ContentTone;
     business: BusinessProfile;
   }): Promise<CaptionVariation[]> {
     const ai = getBrowserAiClient();
     const phone = params.business.whatsappNumber || params.business.contactPhone;
-    const prompt = `Create 3 distinct, high-converting social media marketing caption variations for Facebook & Instagram.
+    const seed = params.variationSeed || Date.now();
+    const prompt = `Create 3 distinct, fresh, high-converting social media marketing caption variations for Facebook & Instagram (Variation Run #${seed}).
 
 Business Name: ${params.business.name}
 Category: ${params.business.category}
@@ -463,10 +466,11 @@ Location/Address: ${params.business.address || 'India'}
 Business Context / Highlights: ${params.business.knowledgeBase || 'Quality services and customer support.'}
 
 Offer / Topic: ${params.topic}
+${params.customPrompt ? `User's Custom Visual & Mood Direction: ${params.customPrompt}` : ''}
 Language Requirement: ${params.language}
 Tone: ${params.tone}
 
-For each of the 3 variations, provide angle, headline, body, bullets (3 items), cta, and hashtags (5 items).`;
+For each of the 3 variations, provide fresh distinct angle, headline, body, bullets (3 items), cta, and hashtags (5 items).`;
 
     const response = await generateClientTextWithFallback(ai, prompt, {
       systemInstruction:
@@ -511,27 +515,60 @@ For each of the 3 variations, provide angle, headline, body, bullets (3 items), 
 
   async generatePosterImage(params: {
     topic: string;
+    customPrompt?: string;
+    variationSeed?: number;
     businessName: string;
     category: string;
     tone: string;
     aspectRatio?: '1:1' | '3:4' | '4:3' | '9:16' | '16:9';
   }): Promise<string> {
     const ai = getBrowserAiClient();
-    const visualPrompt = `Commercial promotional advertising background photograph or clean graphic illustration for a ${params.category} named "${params.businessName}". Theme: ${params.topic}. Mood: ${params.tone}. Clean modern studio lighting, rich focal composition with subtle clean space at bottom and top edges for branding overlay. No distorted text, no watermarks.`;
+    const seed = params.variationSeed || Math.floor(Math.random() * 1000000);
+    const cameraAngles = [
+      'wide editorial studio shot with depth-of-field bokeh',
+      'dynamic three-quarter perspective with rim lighting',
+      'dramatic hero close-up with atmospheric volumetric light rays',
+      'clean overhead angled showcase with sculpted studio shadows',
+      'cinematic architectural framing with warm/cool contrast',
+    ];
+    const chosenFraming = cameraAngles[Math.abs(seed) % cameraAngles.length];
 
-    let response;
-    try {
-      response = await ai.models.generateContent({
-        model: 'gemini-2.5-flash-image',
-        contents: { parts: [{ text: visualPrompt }] },
-        config: { imageConfig: { aspectRatio: params.aspectRatio || '1:1' } },
-      });
-    } catch {
-      response = await ai.models.generateContent({
-        model: 'gemini-3.1-flash-lite-image',
-        contents: { parts: [{ text: visualPrompt }] },
-        config: { imageConfig: { aspectRatio: params.aspectRatio || '1:1' } },
-      });
+    const visualPrompt = `High-resolution commercial advertising artwork / photograph for a ${params.category} named "${params.businessName}".
+Primary Topic: ${params.topic || params.customPrompt}.
+${params.customPrompt ? `EXACT SCENE, MOOD, SUBJECT & COLOR DIRECTION (follow strictly; if written in Bengali or Hindi, interpret its visual meaning accurately): ${params.customPrompt}.` : ''}
+Mood & Tone: ${params.tone}.
+Unique Composition (Variation #${seed}): ${chosenFraming}. Leave clean space for branding overlay. Zero distorted text, zero random letters, zero watermarks.`;
+
+    const imageModels = [
+      'gemini-3.1-flash-lite-image',
+      'gemini-2.5-flash-image',
+      'gemini-nano-banana-2.1',
+    ];
+
+    let response: Awaited<ReturnType<typeof ai.models.generateContent>> | undefined;
+    let lastErr: unknown;
+
+    for (const imgModel of imageModels) {
+      try {
+        response = await ai.models.generateContent({
+          model: imgModel,
+          contents: { parts: [{ text: visualPrompt }] },
+          config: { imageConfig: { aspectRatio: params.aspectRatio || '1:1' } },
+        });
+        const hasImg = (response.candidates?.[0]?.content?.parts ?? []).some(
+          (p) => Boolean(p.inlineData?.data)
+        );
+        if (hasImg) break;
+      } catch (err) {
+        lastErr = err;
+        if (!isRetryableClientError(err)) {
+          throw new Error(formatFriendlyGeminiError(err));
+        }
+      }
+    }
+
+    if (!response) {
+      throw new Error(formatFriendlyGeminiError(lastErr));
     }
 
     for (const part of response.candidates?.[0]?.content?.parts ?? []) {

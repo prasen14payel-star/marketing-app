@@ -25,6 +25,18 @@ export type VideoMusicMood =
   | 'Modern Tech'
   | 'Mute';
 
+export type TypographyPairing =
+  | 'modern-jakarta'
+  | 'editorial-serif'
+  | 'tech-mono'
+  | 'bold-condensed';
+
+export type BadgePlacement =
+  | 'top-right'
+  | 'top-left'
+  | 'bottom-right'
+  | 'top-center';
+
 export interface CreativeEnhancements {
   offerBadge: string;
   featureImageUrl: string;
@@ -33,6 +45,7 @@ export interface CreativeEnhancements {
   websiteHandle: string;
   aspectRatio: CreativeFormatRatio;
   musicMood: VideoMusicMood;
+  videoDurationSeconds?: number;
 }
 
 export type DashboardTab =
@@ -82,9 +95,11 @@ export interface GeneratedAsset {
   id: string;
   businessId: string;
   topic: string;
+  customPrompt?: string;
   language: ContentLanguage;
   tone: ContentTone;
   format: MediaFormat;
+  videoDurationSeconds?: number;
   captions: CaptionVariation[];
   imageUrl?: string;
   createdAt: string;

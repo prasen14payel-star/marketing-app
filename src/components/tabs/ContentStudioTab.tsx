@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import {
   Check,
+  Clock,
   Copy,
   Film,
   Image as ImageIcon,
@@ -8,6 +9,7 @@ import {
   Send,
   Sparkles,
   Type as TypeIcon,
+  Wand2,
 } from 'lucide-react';
 import type {
   BusinessProfile,
@@ -19,14 +21,59 @@ import type {
   MediaFormat,
 } from '../../types';
 import { apiService } from '../../services/apiService';
+import { generateDynamicPromptBackdrop } from '../../services/dynamicBackdropGenerator';
 import { storageService } from '../../services/storageService';
-import { PRESET_BACKDROPS } from '../../services/festivalData';
 import { BrandOverlayCanvas } from '../BrandOverlayCanvas';
 import { PromoVideoCanvas } from '../PromoVideoCanvas';
 import {
   CreativeAddonsPanel,
   DEFAULT_CREATIVE_ENHANCEMENTS,
 } from '../CreativeAddonsPanel';
+
+const PROMPT_EXAMPLE_CHIPS: ReadonlyArray<{ label: string; prompt: string }> = [
+  {
+    label: 'Cyber Computer Lab',
+    prompt:
+      'Glowing neon blue cyber computer lab with students learning coding and Tally Prime on sleek modern monitors, energetic tech lighting',
+  },
+  {
+    label: 'Bullish Trading Desk',
+    prompt:
+      'Dark emerald and metallic gold stock market trading screens with rising bullish chart arrows, dramatic studio contrast',
+  },
+  {
+    label: 'Festive Red & Gold',
+    prompt:
+      'Vibrant festive crimson and gold Durga Puja celebration mood with warm glowing diyas, sparkles, and celebratory ribbons',
+  },
+  {
+    label: 'Minimal Studio Spotlight',
+    prompt:
+      'Luxury minimal dark studio spotlight with clean editorial framing, golden rim light, and crisp premium contrast',
+  },
+  {
+    label: 'বাংলা কম্পিউটার ক্লাস',
+    prompt:
+      'আধুনিক কম্পিউটার ট্রেনিং ল্যাব এবং উজ্জ্বল নীল আলোয় ছাত্রছাত্রীদের প্র্যাকটিক্যাল ক্লাস, প্রফেশনাল পরিবেশ',
+  },
+  {
+    label: 'বাংলা ধামাকা অফার',
+    prompt:
+      'উৎসবমুখর সোনালী ও লাল ব্যাকগ্রাউন্ডে বিশেষ অ্যাডমিশন অফার ও আলোকসজ্জা, আকর্ষণীয় ব্যানার স্টাইল',
+  },
+];
+
+const VIDEO_DURATION_PRESETS: ReadonlyArray<{
+  seconds: number;
+  label: string;
+  tag: string;
+}> = [
+  { seconds: 5, label: '5s', tag: 'Quick Bumper' },
+  { seconds: 10, label: '10s', tag: 'Story/Status' },
+  { seconds: 15, label: '15s', tag: 'Reels/Shorts' },
+  { seconds: 30, label: '30s', tag: 'Standard Ad' },
+  { seconds: 60, label: '60s', tag: 'Full Promo' },
+];
 
 interface ContentStudioTabProps {
   business: BusinessProfile;
@@ -42,16 +89,26 @@ export function ContentStudioTab({
   const [topic, setTopic] = useState(
     'ADCA & Tally Prime New Batch Admissions Open with Free Demo Class'
   );
+  const [customPrompt, setCustomPrompt] = useState<string>(() => {
+    const existing = storageService.getAssets(business.id);
+    return existing[0]?.customPrompt ?? '';
+  });
   const [language, setLanguage] = useState<ContentLanguage>('Bilingual');
   const [tone, setTone] = useState<ContentTone>('Exciting');
   const [format, setFormat] = useState<MediaFormat>('Photo Banner');
+  const [videoDurationSeconds, setVideoDurationSeconds] = useState<number>(() => {
+    const existing = storageService.getAssets(business.id);
+    return existing[0]?.videoDurationSeconds ?? 15;
+  });
   const [enhancements, setEnhancements] = useState<CreativeEnhancements>(() => ({
     ...DEFAULT_CREATIVE_ENHANCEMENTS,
     websiteHandle: business.websiteUrl
       ? business.websiteUrl.replace(/^https?:\/\//i, '').replace(/\/$/, '')
       : '',
+    videoDurationSeconds: 15,
   }));
 
+  const [generationSeed, setGenerationSeed] = useState<number>(() => Date.now());
   const [loadingCopy, setLoadingCopy] = useState(false);
   const [loadingImage, setLoadingImage] = useState(false);
 
@@ -60,13 +117,27 @@ export function ContentStudioTab({
     return existing[0]?.captions ?? [];
   });
   const [selectedIdx, setSelectedIdx] = useState(0);
-  const [posterImageUrl, setPosterImageUrl] = useState<string>(
-    () =>
-      storageService.getAssets(business.id)[0]?.imageUrl || PRESET_BACKDROPS[0].url
-  );
+  const [posterImageUrl, setPosterImageUrl] = useState<string>(() => {
+    const saved = storageService.getAssets(business.id)[0]?.imageUrl;
+    if (saved) return saved;
+    return generateDynamicPromptBackdrop({
+      topic: 'ADCA & Tally Prime New Batch Admissions Open with Free Demo Class',
+      category: business.category,
+      tone: 'Exciting',
+      brandColor: business.brandColor,
+      aspectRatio: DEFAULT_CREATIVE_ENHANCEMENTS.aspectRatio,
+      seed: 101,
+    });
+  });
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const activeCaption = captions[selectedIdx];
+
+  function updateVideoDuration(nextSec: number) {
+    const clamped = Math.min(60, Math.max(3, Math.round(nextSec || 15)));
+    setVideoDurationSeconds(clamped);
+    setEnhancements((prev) => ({ ...prev, videoDurationSeconds: clamped }));
+  }
 
   function formatFullCaption(c: CaptionVariation): string {
     const bulletLines = c.bullets.map((b) => `• ${b}`).join('\n');
@@ -83,14 +154,21 @@ export function ContentStudioTab({
       return;
     }
 
+    const freshSeed = Date.now() + Math.floor(Math.random() * 100000);
+    setGenerationSeed(freshSeed);
     setLoadingCopy(true);
     if (format !== 'Text Caption Only') {
       setLoadingImage(true);
     }
 
+    const trimmedTopic = topic.trim();
+    const trimmedPrompt = customPrompt.trim();
+
     try {
       const copyPromise = apiService.generateCaptions({
-        topic: topic.trim(),
+        topic: trimmedTopic,
+        customPrompt: trimmedPrompt || undefined,
+        variationSeed: freshSeed,
         language,
         tone,
         business,
@@ -100,21 +178,32 @@ export function ContentStudioTab({
         format !== 'Text Caption Only'
           ? apiService
               .generatePosterImage({
-                topic: topic.trim(),
+                topic: trimmedTopic,
+                customPrompt: trimmedPrompt || undefined,
+                variationSeed: freshSeed,
                 businessName: business.name,
                 category: business.category,
                 tone,
                 aspectRatio: enhancements.aspectRatio,
               })
               .catch((err) => {
+                const dynamicUrl = generateDynamicPromptBackdrop({
+                  topic: trimmedTopic,
+                  customPrompt: trimmedPrompt,
+                  category: business.category,
+                  tone,
+                  brandColor: business.brandColor,
+                  aspectRatio: enhancements.aspectRatio,
+                  seed: freshSeed,
+                });
                 onNotify(
                   'info',
-                  'Using studio backdrop',
+                  'Generated custom studio artwork',
                   err instanceof Error
-                    ? `AI image generation unavailable (${err.message}). Loaded studio backdrop for canvas editing.`
-                    : 'Loaded studio backdrop for canvas editing.'
+                    ? `Gemini image fallback active (${err.message}). Rendered unique prompt-matched canvas artwork.`
+                    : 'Rendered unique prompt-matched canvas artwork.'
                 );
-                return posterImageUrl || PRESET_BACKDROPS[0].url;
+                return dynamicUrl;
               })
           : Promise.resolve(undefined);
 
@@ -132,10 +221,13 @@ export function ContentStudioTab({
       const asset: GeneratedAsset = {
         id: `asset_${Date.now()}`,
         businessId: business.id,
-        topic: topic.trim(),
+        topic: trimmedTopic,
+        customPrompt: trimmedPrompt || undefined,
         language,
         tone,
         format,
+        videoDurationSeconds:
+          format === 'Short Promo Video' ? videoDurationSeconds : undefined,
         captions: generatedCaptions,
         imageUrl: generatedImg,
         createdAt: new Date().toISOString(),
@@ -143,8 +235,8 @@ export function ContentStudioTab({
       storageService.saveAsset(asset);
       onNotify(
         'success',
-        'Campaign content generated',
-        `Created ${generatedCaptions.length} caption variations for ${business.name}.`
+        'Unique campaign creative generated',
+        `Created fresh copy & layout variation for ${business.name}.`
       );
     } catch (err) {
       onNotify(
@@ -160,22 +252,41 @@ export function ContentStudioTab({
 
   async function handleRegenerateImageOnly() {
     if (!topic.trim()) return;
+    const freshSeed = Date.now() + Math.floor(Math.random() * 100000);
+    setGenerationSeed(freshSeed);
     setLoadingImage(true);
+    const trimmedTopic = topic.trim();
+    const trimmedPrompt = customPrompt.trim();
+
     try {
       const img = await apiService.generatePosterImage({
-        topic: topic.trim(),
+        topic: trimmedTopic,
+        customPrompt: trimmedPrompt || undefined,
+        variationSeed: freshSeed,
         businessName: business.name,
         category: business.category,
         tone,
         aspectRatio: enhancements.aspectRatio,
       });
       setPosterImageUrl(img);
-      onNotify('success', 'New AI visual generated', 'Applied to your brand canvas.');
+      onNotify('success', 'New unique AI visual generated', 'Applied to your brand canvas.');
     } catch (err) {
+      const dynamicUrl = generateDynamicPromptBackdrop({
+        topic: trimmedTopic,
+        customPrompt: trimmedPrompt,
+        category: business.category,
+        tone,
+        brandColor: business.brandColor,
+        aspectRatio: enhancements.aspectRatio,
+        seed: freshSeed,
+      });
+      setPosterImageUrl(dynamicUrl);
       onNotify(
-        'error',
-        'Image generation error',
-        err instanceof Error ? err.message : 'Check API key settings.'
+        'info',
+        'Rendered fresh prompt backdrop',
+        err instanceof Error
+          ? `Gemini image unavailable (${err.message}). Generated a unique prompt-matched visual.`
+          : 'Generated a unique prompt-matched visual.'
       );
     } finally {
       setLoadingImage(false);
@@ -276,6 +387,119 @@ export function ContentStudioTab({
           </div>
         </div>
 
+        {/* Dedicated Custom Visual & Video Prompt Input */}
+        <div className="rounded-xl border border-blue-200/80 bg-blue-50/40 p-4 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <label className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-900">
+              <Wand2 className="h-3.5 w-3.5 text-blue-700" />
+              Custom Visual & Video Prompt (Scene, Mood, Subject, Colors — English or বাংলা)
+            </label>
+            {customPrompt && (
+              <button
+                type="button"
+                onClick={() => setCustomPrompt('')}
+                className="text-[11px] font-semibold text-slate-500 hover:text-slate-800"
+              >
+                Clear Prompt
+              </button>
+            )}
+          </div>
+          <textarea
+            rows={2}
+            value={customPrompt}
+            onChange={(e) => setCustomPrompt(e.target.value)}
+            placeholder="Describe the exact scene, subject, mood, color palette, and visual style you want (e.g., Futuristic neon blue computer lab with coding students, or উৎসবমুখর লাল-সোনালী দুর্গাপূজার ব্যানার)..."
+            className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs sm:text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+          />
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] font-semibold text-slate-500 mr-1">
+              Quick Prompt Ideas:
+            </span>
+            {PROMPT_EXAMPLE_CHIPS.map((chip) => (
+              <button
+                key={chip.label}
+                type="button"
+                onClick={() => setCustomPrompt(chip.prompt)}
+                className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-blue-400 hover:bg-blue-50 hover:text-blue-800 transition-colors"
+              >
+                + {chip.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Video Duration / Time Slot Selector (Shown when Short Promo Video is selected) */}
+        {format === 'Short Promo Video' && (
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <Clock className="h-4 w-4 text-blue-700" />
+                <span className="text-xs font-bold text-slate-900">
+                  Video Duration / Time Slot
+                </span>
+              </div>
+              <span className="text-[11px] font-medium text-slate-500">
+                Scenes, transitions, timeline & exported .webm length match your exact seconds
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {VIDEO_DURATION_PRESETS.map((preset) => {
+                const active = videoDurationSeconds === preset.seconds;
+                return (
+                  <button
+                    key={preset.seconds}
+                    type="button"
+                    onClick={() => updateVideoDuration(preset.seconds)}
+                    className={`rounded-lg border px-3 py-1.5 text-left transition-colors ${
+                      active
+                        ? 'border-blue-700 bg-blue-700 text-white shadow-sm'
+                        : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    <span className="text-xs font-bold">{preset.label}</span>
+                    <span
+                      className={`ml-1.5 text-[11px] ${
+                        active ? 'text-blue-100' : 'text-slate-500'
+                      }`}
+                    >
+                      ({preset.tag})
+                    </span>
+                  </button>
+                );
+              })}
+
+              <div className="flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1">
+                <label
+                  htmlFor="custom-video-seconds"
+                  className="text-[11px] font-semibold text-slate-600"
+                >
+                  Custom Seconds (3–60s):
+                </label>
+                <input
+                  id="custom-video-seconds"
+                  type="number"
+                  min={3}
+                  max={60}
+                  value={videoDurationSeconds}
+                  onChange={(e) => {
+                    const parsed = Number(e.target.value);
+                    if (!Number.isNaN(parsed)) {
+                      setVideoDurationSeconds(parsed);
+                      setEnhancements((prev) => ({
+                        ...prev,
+                        videoDurationSeconds: parsed,
+                      }));
+                    }
+                  }}
+                  onBlur={() => updateVideoDuration(videoDurationSeconds)}
+                  className="w-14 rounded border border-slate-200 px-1.5 py-0.5 text-xs font-mono font-bold text-slate-900 text-center focus:border-blue-600 focus:outline-none"
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
         <CreativeAddonsPanel
           value={enhancements}
           onChange={setEnhancements}
@@ -290,7 +514,9 @@ export function ContentStudioTab({
           <div className="flex items-center gap-2 text-xs text-slate-500">
             <span>
               Canvas: <strong className="text-slate-700">{enhancements.aspectRatio}</strong>
-              {format === 'Short Promo Video' ? ` · Audio: ${enhancements.musicMood}` : ''}
+              {format === 'Short Promo Video'
+                ? ` · Duration: ${Math.min(60, Math.max(3, Math.round(videoDurationSeconds || 15)))}s · Audio: ${enhancements.musicMood}`
+                : ''}
             </span>
           </div>
 
@@ -431,6 +657,8 @@ export function ContentStudioTab({
           imageUrl={posterImageUrl}
           headline={activeCaption?.headline || topic}
           subtext={activeCaption?.cta || `${business.category} · ${business.address}`}
+          customPrompt={customPrompt}
+          generationSeed={generationSeed}
           enhancements={enhancements}
           onAspectChange={(ratio) =>
             setEnhancements((prev) => ({ ...prev, aspectRatio: ratio }))
@@ -458,6 +686,10 @@ export function ContentStudioTab({
           cta={activeCaption?.cta || `Call / WhatsApp ${business.whatsappNumber} Now!`}
           aspect={enhancements.aspectRatio}
           enhancements={enhancements}
+          durationSeconds={videoDurationSeconds}
+          customPrompt={customPrompt}
+          storyBody={activeCaption?.body}
+          generationSeed={generationSeed}
         />
       )}
     </div>
