@@ -138,14 +138,16 @@ export function ContentStudioTab({
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [posterImageUrl, setPosterImageUrl] = useState<string>(() => {
     const saved = storageService.getAssets(business.id)[0]?.imageUrl;
-    if (saved) return saved;
+    if (saved && saved !== '/src/assets/images/jit_institute_banner_1796108703370.jpg') {
+      return saved;
+    }
     return generateDynamicPromptBackdrop({
       topic: 'ADCA & Tally Prime New Batch Admissions Open with Free Demo Class',
       category: business.category,
       tone: 'Exciting',
       brandColor: business.brandColor,
       aspectRatio: DEFAULT_CREATIVE_ENHANCEMENTS.aspectRatio,
-      seed: 101,
+      seed: Date.now() + 101,
     });
   });
 
@@ -922,6 +924,8 @@ export function ContentStudioTab({
             setEnhancements((prev) => ({ ...prev, aspectRatio: ratio }))
           }
           onImageBackdropChange={setPosterImageUrl}
+          onCustomPromptChange={setCustomPrompt}
+          onNotify={onNotify}
           onExportForSocial={(dataUrl) => {
             const text = activeCaption ? formatFullCaption(activeCaption) : topic;
             onSendToSocialTab(text, dataUrl);

@@ -375,58 +375,75 @@ ${customPrompt ? `EXACT SCENE, MOOD, SUBJECT & COLOR DIRECTION (follow strictly;
 Mood & Tone: ${tone}.
 Composition & Unique Art Direction (Variation #${variationSeed}): ${chosenFraming}. Leave clean breathing space for headline and branding overlays. Zero garbled text, zero random letters, zero watermarks, ultra-sharp commercial quality.`;
 
-      const imageModels = [
-        'gemini-3.1-flash-lite-image',
+      const geminiImageModels = [
         'gemini-2.5-flash-image',
+        'gemini-2.0-flash-exp-image-generation',
+        'gemini-3.1-flash-lite-image',
         'gemini-nano-banana-2.1',
       ];
 
-      let response: Awaited<ReturnType<typeof ai.models.generateContent>> | undefined;
+      let imageUrl = '';
       let lastImgErr: unknown;
 
-      for (const imgModel of imageModels) {
-        try {
-          response = await ai.models.generateContent({
-            model: imgModel,
-            contents: {
-              parts: [{ text: visualPrompt }],
-            },
-            config: {
-              imageConfig: {
-                aspectRatio: safeRatio,
+      // Try Imagen 3 first via generateImages
+      try {
+        const imgResp = await ai.models.generateImages({
+          model: 'imagen-3.0-generate-002',
+          prompt: visualPrompt,
+          config: {
+            numberOfImages: 1,
+            aspectRatio: safeRatio,
+          },
+        });
+        const imgBytes = imgResp.generatedImages?.[0]?.image?.imageBytes;
+        if (imgBytes) {
+          const mime = imgResp.generatedImages?.[0]?.image?.mimeType ?? 'image/png';
+          imageUrl = `data:${mime};base64,${imgBytes}`;
+        }
+      } catch (err) {
+        lastImgErr = err;
+        if (!isRetryableGeminiError(err)) {
+          // Only abort early on non-retryable auth errors
+          const status = getErrorStatus(err);
+          if (status === 401 || status === 403) throw err;
+        }
+      }
+
+      // Try Gemini native image generation models in order
+      if (!imageUrl) {
+        for (const imgModel of geminiImageModels) {
+          try {
+            const response = await ai.models.generateContent({
+              model: imgModel,
+              contents: {
+                parts: [{ text: visualPrompt }],
               },
-            },
-          });
-          const hasImg = (response.candidates?.[0]?.content?.parts ?? []).some(
-            (p) => Boolean(p.inlineData?.data)
-          );
-          if (hasImg) break;
-        } catch (err) {
-          lastImgErr = err;
-          if (!isRetryableGeminiError(err)) {
-            throw err;
+              config: {
+                imageConfig: {
+                  aspectRatio: safeRatio,
+                },
+              },
+            });
+            for (const part of response.candidates?.[0]?.content?.parts ?? []) {
+              if (part.inlineData?.data) {
+                const mime = part.inlineData.mimeType ?? 'image/png';
+                imageUrl = `data:${mime};base64,${part.inlineData.data}`;
+                break;
+              }
+            }
+            if (imageUrl) break;
+          } catch (err) {
+            lastImgErr = err;
+            if (!isRetryableGeminiError(err)) {
+              const status = getErrorStatus(err);
+              if (status === 401 || status === 403) throw err;
+            }
           }
         }
       }
 
-      if (!response) {
-        throw lastImgErr ?? new Error('Unable to generate image right now.');
-      }
-
-      let imageUrl = '';
-      for (const part of response.candidates?.[0]?.content?.parts ?? []) {
-        if (part.inlineData?.data) {
-          const mime = part.inlineData.mimeType ?? 'image/png';
-          imageUrl = `data:${mime};base64,${part.inlineData.data}`;
-          break;
-        }
-      }
-
       if (!imageUrl) {
-        res.status(502).json({
-          error: 'The image model did not return image bytes for this prompt. Please refine the prompt and try again.',
-        });
-        return;
+        throw lastImgErr ?? new Error('Unable to generate image from Gemini right now.');
       }
 
       res.json({ imageUrl });

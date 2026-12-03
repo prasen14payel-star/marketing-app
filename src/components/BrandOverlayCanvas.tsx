@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Download, Send, Shuffle, Sliders, Sparkles } from 'lucide-react';
+import { Dices, Download, Loader2, Send, Shuffle, Sliders, Sparkles, Wand2 } from 'lucide-react';
 import type {
   BadgePlacement,
   BusinessProfile,
@@ -7,6 +7,7 @@ import type {
   CreativeFormatRatio,
   TypographyPairing,
 } from '../types';
+import { apiService } from '../services/apiService';
 import {
   derivePromptTheme,
   generateDynamicPromptBackdrop,
@@ -88,6 +89,21 @@ const STYLE_PALETTES = [
   { accent: '#ea580c', text: '#fff7ed' },
 ] as const;
 
+const SURPRISE_STYLE_MODIFIERS = [
+  'golden hour editorial studio photography with dramatic warm rim lighting',
+  'vibrant ultra-clean modern gradient stage with crisp studio reflections',
+  'bright sunlit Indian lifestyle photography with creamy DSLR bokeh',
+  'rich dark luxury spotlight showcase with glowing amber and cobalt accents',
+  'energetic festive celebration backdrop with glowing warm bokeh lights',
+  'clean minimalist architectural studio set with natural daylight shadows',
+] as const;
+
+interface RecentArtworkItem {
+  id: string;
+  url: string;
+  label: string;
+}
+
 interface BrandOverlayCanvasProps {
   business: BusinessProfile;
   imageUrl: string;
@@ -98,7 +114,9 @@ interface BrandOverlayCanvasProps {
   enhancements?: CreativeEnhancements;
   onAspectChange?: (ratio: CreativeFormatRatio) => void;
   onImageBackdropChange?: (url: string) => void;
+  onCustomPromptChange?: (prompt: string) => void;
   onExportForSocial?: (dataUrl: string) => void;
+  onNotify?: (type: 'success' | 'error' | 'info', title: string, desc?: string) => void;
 }
 
 export function BrandOverlayCanvas({
@@ -111,10 +129,20 @@ export function BrandOverlayCanvas({
   enhancements,
   onAspectChange,
   onImageBackdropChange,
+  onCustomPromptChange,
   onExportForSocial,
+  onNotify,
 }: BrandOverlayCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const lastAppliedSeedRef = useRef<number>(generationSeed);
+
+  const [localImageUrl, setLocalImageUrl] = useState<string>(imageUrl);
+  const [localPrompt, setLocalPrompt] = useState<string>(customPrompt || '');
+  const [generatingAiImage, setGeneratingAiImage] = useState<boolean>(false);
+  const [aiGenError, setAiGenError] = useState<string>('');
+  const [recentArtworks, setRecentArtworks] = useState<RecentArtworkItem[]>(() =>
+    imageUrl ? [{ id: 'art_initial', url: imageUrl, label: 'Initial' }] : []
+  );
 
   const [layout, setLayout] = useState<OverlayLayout>('bottom-bar');
   const [typography, setTypography] = useState<TypographyPairing>('modern-jakarta');
@@ -131,6 +159,34 @@ export function BrandOverlayCanvas({
   const activeRatio: CreativeFormatRatio = enhancements?.aspectRatio || localRatio;
   const W = 1080;
   const H = activeRatio === '9:16' ? 1920 : 1080;
+
+  function pushRecentArtwork(url: string, label: string) {
+    if (!url) return;
+    setRecentArtworks((prev) => {
+      const deduped = prev.filter((item) => item.url !== url);
+      return [
+        {
+          id: `art_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          url,
+          label,
+        },
+        ...deduped,
+      ].slice(0, 4);
+    });
+  }
+
+  useEffect(() => {
+    if (imageUrl) {
+      setLocalImageUrl(imageUrl);
+      pushRecentArtwork(imageUrl, 'Generated');
+    }
+  }, [imageUrl]);
+
+  useEffect(() => {
+    if (typeof customPrompt === 'string') {
+      setLocalPrompt(customPrompt);
+    }
+  }, [customPrompt]);
 
   useEffect(() => {
     setOverlayText(headline);
@@ -149,7 +205,7 @@ export function BrandOverlayCanvas({
   function applyFreshStyleFromSeed(seedNum: number) {
     const promptTheme = derivePromptTheme({
       topic: headline,
-      customPrompt,
+      customPrompt: localPrompt || customPrompt,
       category: business.category,
       brandColor: business.brandColor,
       seed: seedNum,
@@ -326,7 +382,7 @@ export function BrandOverlayCanvas({
     async function draw() {
       if (!ctx || cancelled) return;
       const [bgImg, logoImg, featureImg] = await Promise.all([
-        loadImg(imageUrl),
+        loadImg(localImageUrl),
         loadImg(business.logoDataUrl || JIT_DEFAULT_LOGO_URL),
         enhancements?.featureImageUrl
           ? loadImg(enhancements.featureImageUrl)
@@ -773,7 +829,7 @@ export function BrandOverlayCanvas({
     };
   }, [
     business,
-    imageUrl,
+    localImageUrl,
     overlayText,
     overlaySubtext,
     layout,
@@ -809,18 +865,88 @@ export function BrandOverlayCanvas({
     onAspectChange?.(ratio);
   }
 
+  function handleSelectBackdropUrl(nextUrl: string) {
+    setLocalImageUrl(nextUrl);
+    onImageBackdropChange?.(nextUrl);
+  }
+
+  async function handleGenerateAiImage(surprise = false) {
+    if (generatingAiImage) return;
+    setGeneratingAiImage(true);
+    setAiGenError('');
+
+    const freshSeed = Date.now() + Math.floor(Math.random() * 1000000);
+    const baseSubject =
+      localPrompt.trim() ||
+      overlayText.trim() ||
+      headline.trim() ||
+      `${business.name} ${business.category}`;
+
+    if (surprise) {
+      applyFreshStyleFromSeed(freshSeed);
+    }
+
+    const styleModifier =
+      SURPRISE_STYLE_MODIFIERS[Math.abs(freshSeed) % SURPRISE_STYLE_MODIFIERS.length];
+    const effectivePrompt = surprise
+      ? `${baseSubject}, ${styleModifier}, unique shot #${freshSeed % 10000}`
+      : `${baseSubject}, high resolution commercial visual, unique variation #${freshSeed % 10000}`;
+
+    try {
+      const nextUrl = await apiService.generatePosterImage({
+        topic: baseSubject,
+        customPrompt: effectivePrompt,
+        variationSeed: freshSeed,
+        businessName: business.name,
+        category: business.category,
+        tone: surprise ? 'Exciting' : 'Professional',
+        aspectRatio: activeRatio,
+      });
+
+      setLocalImageUrl(nextUrl);
+      onImageBackdropChange?.(nextUrl);
+      pushRecentArtwork(nextUrl, surprise ? 'Surprise AI' : 'AI Artwork');
+      onNotify?.(
+        'success',
+        surprise ? 'Surprise AI Artwork & Style Ready' : 'New AI Artwork Generated',
+        'Applied to your poster canvas and saved in your recent 4-artwork gallery.'
+      );
+    } catch (err) {
+      const fallbackUrl = generateDynamicPromptBackdrop({
+        topic: baseSubject,
+        customPrompt: effectivePrompt,
+        category: business.category,
+        brandColor: accentColor,
+        aspectRatio: activeRatio,
+        seed: freshSeed,
+      });
+      setLocalImageUrl(fallbackUrl);
+      onImageBackdropChange?.(fallbackUrl);
+      pushRecentArtwork(fallbackUrl, 'Studio Art');
+      setAiGenError(
+        err instanceof Error
+          ? `Rendered prompt studio backdrop (${err.message}).`
+          : 'Rendered prompt studio backdrop.'
+      );
+    } finally {
+      setGeneratingAiImage(false);
+    }
+  }
+
   function handleGenerateFreshProceduralArt() {
-    if (!onImageBackdropChange) return;
+    const freshSeed = Date.now() + Math.floor(Math.random() * 100000);
     const freshUrl = generateDynamicPromptBackdrop({
       topic: overlayText || headline,
-      customPrompt,
+      customPrompt: localPrompt || customPrompt,
       category: business.category,
       brandColor: accentColor,
       aspectRatio: activeRatio,
-      seed: Date.now() + Math.floor(Math.random() * 100000),
+      seed: freshSeed,
     });
     if (freshUrl) {
-      onImageBackdropChange(freshUrl);
+      setLocalImageUrl(freshUrl);
+      onImageBackdropChange?.(freshUrl);
+      pushRecentArtwork(freshUrl, 'Studio Art');
     }
   }
 
@@ -872,6 +998,105 @@ export function BrandOverlayCanvas({
               ))}
             </div>
           </div>
+        </div>
+
+        {/* Direct Custom AI Image Prompt, Unlimited Regeneration & 4-Artwork Gallery */}
+        <div className="rounded-xl border border-blue-200/80 bg-blue-50/40 p-3.5 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <label
+              htmlFor="brand-studio-ai-prompt"
+              className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-900"
+            >
+              <Wand2 className="h-3.5 w-3.5 text-blue-700" />
+              🎨 Custom AI Image Prompt
+            </label>
+            <span className="text-[11px] font-medium text-slate-500">
+              Unique seed every click
+            </span>
+          </div>
+
+          <textarea
+            id="brand-studio-ai-prompt"
+            rows={2}
+            value={localPrompt}
+            onChange={(e) => {
+              const nextVal = e.target.value;
+              setLocalPrompt(nextVal);
+              onCustomPromptChange?.(nextVal);
+            }}
+            placeholder="Describe any scene, product, lighting, or mood (e.g., Golden hour computer lab with students, or vibrant neon stock trading workspace)..."
+            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+          />
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => void handleGenerateAiImage(false)}
+              disabled={generatingAiImage}
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-blue-700 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
+            >
+              {generatingAiImage ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="h-3.5 w-3.5" />
+              )}
+              {generatingAiImage ? 'Generating AI Art...' : '✨ Generate New AI Image'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleGenerateAiImage(true)}
+              disabled={generatingAiImage}
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-950 hover:bg-amber-100 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Dices className="h-3.5 w-3.5 text-amber-700" />
+              🎲 Surprise Me (New Style + Image)
+            </button>
+          </div>
+
+          {aiGenError && (
+            <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2.5 py-1.5">
+              {aiGenError}
+            </p>
+          )}
+
+          {recentArtworks.length > 0 && (
+            <div className="pt-1 space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600">
+                <span>Recent Generated AI Artworks (Last {recentArtworks.length})</span>
+                <span className="text-slate-400">Click to switch</span>
+              </div>
+              <div className="grid grid-cols-4 gap-2">
+                {recentArtworks.map((art, idx) => {
+                  const isActive = localImageUrl === art.url;
+                  return (
+                    <button
+                      key={art.id}
+                      type="button"
+                      onClick={() => handleSelectBackdropUrl(art.url)}
+                      className={`group rounded-lg border overflow-hidden text-left transition-all ${
+                        isActive
+                          ? 'border-blue-700 ring-2 ring-blue-700/25 bg-white'
+                          : 'border-slate-200 bg-white hover:border-blue-400'
+                      }`}
+                      title={`Switch to ${art.label}`}
+                    >
+                      <img
+                        src={art.url}
+                        alt={art.label}
+                        crossOrigin="anonymous"
+                        referrerPolicy="no-referrer"
+                        className="h-12 w-full object-cover bg-slate-900"
+                      />
+                      <span className="block truncate px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
+                        #{idx + 1} {art.label}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
 
         <div>
@@ -955,43 +1180,41 @@ export function BrandOverlayCanvas({
           />
         </div>
 
-        {onImageBackdropChange && (
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between">
-              <label className="block text-xs font-semibold text-slate-700">
-                Backdrop Options
-              </label>
-              <button
-                type="button"
-                onClick={handleGenerateFreshProceduralArt}
-                className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-700 hover:underline"
-              >
-                <Sparkles className="h-3 w-3" />
-                Fresh Prompt Artwork
-              </button>
-            </div>
-            <div className="grid grid-cols-3 gap-2">
-              {PRESET_BACKDROPS.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => onImageBackdropChange(item.url)}
-                  className="rounded-lg border border-slate-200 overflow-hidden text-left hover:border-blue-600 transition-colors"
-                >
-                  <img
-                    src={item.url}
-                    alt={item.label}
-                    referrerPolicy="no-referrer"
-                    className="h-10 w-full object-cover"
-                  />
-                  <span className="block truncate px-1.5 py-1 text-[11px] font-medium text-slate-700">
-                    {item.label}
-                  </span>
-                </button>
-              ))}
-            </div>
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between">
+            <label className="block text-xs font-semibold text-slate-700">
+              Preset Backdrop Options
+            </label>
+            <button
+              type="button"
+              onClick={handleGenerateFreshProceduralArt}
+              className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-700 hover:underline"
+            >
+              <Sparkles className="h-3 w-3" />
+              Fresh Studio Art
+            </button>
           </div>
-        )}
+          <div className="grid grid-cols-3 gap-2">
+            {PRESET_BACKDROPS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => handleSelectBackdropUrl(item.url)}
+                className="rounded-lg border border-slate-200 overflow-hidden text-left hover:border-blue-600 transition-colors"
+              >
+                <img
+                  src={item.url}
+                  alt={item.label}
+                  referrerPolicy="no-referrer"
+                  className="h-10 w-full object-cover bg-slate-900"
+                />
+                <span className="block truncate px-1.5 py-1 text-[11px] font-medium text-slate-700">
+                  {item.label}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
 
         <div className="grid grid-cols-3 gap-3">
           <div>

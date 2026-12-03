@@ -110,18 +110,87 @@ export const apiService = {
     tone: string;
     aspectRatio?: '1:1' | '3:4' | '4:3' | '9:16' | '16:9';
   }): Promise<string> {
+    const uniqueSeed =
+      params.variationSeed || Date.now() + Math.floor(Math.random() * 1000000);
+    const enrichedParams = { ...params, variationSeed: uniqueSeed };
+
+    // 1. Try Gemini Server Endpoint -> Client Fallback
     try {
-      const data = await postJson<{ imageUrl?: string }>('/api/ai/image', params, 25000);
-      if (!data?.imageUrl) {
-        throw new Error('No image URL returned from server.');
+      const data = await postJson<{ imageUrl?: string }>('/api/ai/image', enrichedParams, 25000);
+      if (data?.imageUrl) {
+        return data.imageUrl;
       }
-      return data.imageUrl;
     } catch (err) {
       if (shouldFallback(err)) {
-        return clientGeminiFallback.generatePosterImage(params);
+        try {
+          const clientImg = await clientGeminiFallback.generatePosterImage(enrichedParams);
+          if (clientImg) return clientImg;
+        } catch {
+          // Fall through cleanly to Pollinations live prompt-matched AI engine
+        }
       }
-      throw err;
     }
+
+    // 2. Live Prompt-Matched Pollinations AI Fallback (loaded with crossOrigin="anonymous")
+    const width = 1080;
+    const height = params.aspectRatio === '9:16' ? 1920 : 1080;
+    const rawPrompt = [
+      params.customPrompt?.trim() || params.topic.trim(),
+      `commercial advertising poster background for ${params.category}`,
+      `${params.tone} lighting, ultra sharp, clean composition, no text, no watermark`,
+    ]
+      .filter(Boolean)
+      .join(', ');
+
+    const pollinationsUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(
+      rawPrompt
+    )}?width=${width}&height=${height}&seed=${uniqueSeed}&nologo=true`;
+
+    if (typeof window !== 'undefined' && typeof Image !== 'undefined') {
+      const loadedDataUrl = await new Promise<string | null>((resolve) => {
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        const timer = window.setTimeout(() => resolve(null), 18000);
+
+        img.onload = () => {
+          window.clearTimeout(timer);
+          try {
+            const c = document.createElement('canvas');
+            c.width = img.naturalWidth || width;
+            c.height = img.naturalHeight || height;
+            const cctx = c.getContext('2d');
+            if (cctx) {
+              cctx.drawImage(img, 0, 0);
+              resolve(c.toDataURL('image/png', 0.94));
+              return;
+            }
+          } catch {
+            // If browser canvas conversion is blocked, still return the verified CORS URL
+          }
+          resolve(pollinationsUrl);
+        };
+        img.onerror = () => {
+          window.clearTimeout(timer);
+          resolve(null);
+        };
+        img.src = pollinationsUrl;
+      });
+
+      if (loadedDataUrl) {
+        return loadedDataUrl;
+      }
+    }
+
+    // 3. Last-resort dynamic procedural prompt artwork (never returns stuck classroom default)
+    const { generateDynamicPromptBackdrop } = await import('./dynamicBackdropGenerator');
+    return generateDynamicPromptBackdrop({
+      topic: params.topic,
+      customPrompt: params.customPrompt,
+      category: params.category,
+      tone: params.tone,
+      aspectRatio: params.aspectRatio === '9:16' ? '9:16' : '1:1',
+      seed: uniqueSeed,
+    });
   },
 
   async generateVideoScenes(params: {

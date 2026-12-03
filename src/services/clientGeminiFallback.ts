@@ -543,44 +543,58 @@ Mood & Tone: ${params.tone}.
 Unique Composition (Variation #${seed}): ${chosenFraming}. Leave clean space for branding overlay. Zero distorted text, zero random letters, zero watermarks.`;
 
     const imageModels = [
-      'gemini-3.1-flash-lite-image',
       'gemini-2.5-flash-image',
+      'gemini-2.0-flash-exp-image-generation',
+      'gemini-3.1-flash-lite-image',
       'gemini-nano-banana-2.1',
     ];
 
-    let response: Awaited<ReturnType<typeof ai.models.generateContent>> | undefined;
     let lastErr: unknown;
+
+    // Try Imagen 3 first
+    try {
+      const imgResp = await ai.models.generateImages({
+        model: 'imagen-3.0-generate-002',
+        prompt: visualPrompt,
+        config: {
+          numberOfImages: 1,
+          aspectRatio: params.aspectRatio || '1:1',
+        },
+      });
+      const imgBytes = imgResp.generatedImages?.[0]?.image?.imageBytes;
+      if (imgBytes) {
+        const mime = imgResp.generatedImages?.[0]?.image?.mimeType ?? 'image/png';
+        return `data:${mime};base64,${imgBytes}`;
+      }
+    } catch (err) {
+      lastErr = err;
+    }
 
     for (const imgModel of imageModels) {
       try {
-        response = await ai.models.generateContent({
+        const response = await ai.models.generateContent({
           model: imgModel,
           contents: { parts: [{ text: visualPrompt }] },
           config: { imageConfig: { aspectRatio: params.aspectRatio || '1:1' } },
         });
-        const hasImg = (response.candidates?.[0]?.content?.parts ?? []).some(
-          (p) => Boolean(p.inlineData?.data)
-        );
-        if (hasImg) break;
+        for (const part of response.candidates?.[0]?.content?.parts ?? []) {
+          if (part.inlineData?.data) {
+            const mime = part.inlineData.mimeType ?? 'image/png';
+            return `data:${mime};base64,${part.inlineData.data}`;
+          }
+        }
       } catch (err) {
         lastErr = err;
         if (!isRetryableClientError(err)) {
-          throw new Error(formatFriendlyGeminiError(err));
+          const msg = formatFriendlyGeminiError(err);
+          if (msg.toLowerCase().includes('not valid')) {
+            throw new Error(msg);
+          }
         }
       }
     }
 
-    if (!response) {
-      throw new Error(formatFriendlyGeminiError(lastErr));
-    }
-
-    for (const part of response.candidates?.[0]?.content?.parts ?? []) {
-      if (part.inlineData?.data) {
-        const mime = part.inlineData.mimeType ?? 'image/png';
-        return `data:${mime};base64,${part.inlineData.data}`;
-      }
-    }
-    throw new Error('No image bytes returned for this prompt.');
+    throw new Error(formatFriendlyGeminiError(lastErr));
   },
 
   async generateVideoScenes(params: {
