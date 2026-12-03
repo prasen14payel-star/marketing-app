@@ -25,6 +25,25 @@ export type VideoMusicMood =
   | 'Modern Tech'
   | 'Mute';
 
+export type RealisticAdCastTheme =
+  | 'all-in-one'
+  | 'teacher-classroom'
+  | 'human-students'
+  | 'animal-mascot'
+  | 'utility-gadgets'
+  | 'custom-prompt-only';
+
+export type CommercialSceneRole = 'hook' | 'moment' | 'solution' | 'outro';
+
+export interface CommercialSceneSlide {
+  sceneNumber: number;
+  role: CommercialSceneRole;
+  title: string;
+  lowerThirdCaption: string;
+  imageUrl: string;
+  sourceType?: 'ai' | 'studio-photo';
+}
+
 export type TypographyPairing =
   | 'modern-jakarta'
   | 'editorial-serif'
@@ -96,12 +115,14 @@ export interface GeneratedAsset {
   businessId: string;
   topic: string;
   customPrompt?: string;
+  adCastTheme?: RealisticAdCastTheme;
   language: ContentLanguage;
   tone: ContentTone;
   format: MediaFormat;
   videoDurationSeconds?: number;
   captions: CaptionVariation[];
   imageUrl?: string;
+  sceneImages?: CommercialSceneSlide[];
   createdAt: string;
 }
 

@@ -2,9 +2,12 @@ import { GoogleGenAI, Type } from '@google/genai';
 import type {
   BusinessProfile,
   CaptionVariation,
+  CommercialSceneSlide,
   ContentLanguage,
   ContentTone,
+  RealisticAdCastTheme,
 } from '../types';
+import { buildCommercialSceneSpecs } from './commercialScenes';
 
 function getBrowserAiClient(): GoogleGenAI {
   const apiKey = import.meta.env.VITE_GEMINI_API_KEY;
@@ -578,6 +581,100 @@ Unique Composition (Variation #${seed}): ${chosenFraming}. Leave clean space for
       }
     }
     throw new Error('No image bytes returned for this prompt.');
+  },
+
+  async generateVideoScenes(params: {
+    topic: string;
+    customPrompt?: string;
+    variationSeed?: number;
+    businessName: string;
+    category: string;
+    tone: string;
+    adCastTheme?: RealisticAdCastTheme;
+    aspectRatio?: '1:1' | '3:4' | '4:3' | '9:16' | '16:9';
+  }): Promise<{
+    scenes: CommercialSceneSlide[];
+    aiGeneratedCount: number;
+    warning?: string;
+  }> {
+    const ai = getBrowserAiClient();
+    const seed = params.variationSeed || Math.floor(Math.random() * 1000000);
+    const adCastTheme: RealisticAdCastTheme = params.adCastTheme || 'all-in-one';
+    const specs = buildCommercialSceneSpecs({
+      topic: params.topic,
+      customPrompt: params.customPrompt,
+      businessName: params.businessName,
+      category: params.category,
+      tone: params.tone,
+      adCastTheme,
+      variationSeed: seed,
+    });
+
+    const imageModels = [
+      'gemini-3.1-flash-lite-image',
+      'gemini-2.5-flash-image',
+      'gemini-nano-banana-2.1',
+    ];
+
+    async function generateOne(visualPrompt: string): Promise<string> {
+      let lastErr: unknown;
+      for (const imgModel of imageModels) {
+        try {
+          const response = await ai.models.generateContent({
+            model: imgModel,
+            contents: { parts: [{ text: visualPrompt }] },
+            config: { imageConfig: { aspectRatio: params.aspectRatio || '9:16' } },
+          });
+          for (const part of response.candidates?.[0]?.content?.parts ?? []) {
+            if (part.inlineData?.data) {
+              const mime = part.inlineData.mimeType ?? 'image/png';
+              return `data:${mime};base64,${part.inlineData.data}`;
+            }
+          }
+        } catch (err) {
+          lastErr = err;
+          if (!isRetryableClientError(err)) {
+            throw new Error(formatFriendlyGeminiError(err));
+          }
+        }
+      }
+      throw lastErr ?? new Error('Unable to generate scene image');
+    }
+
+    const settled = await Promise.allSettled(
+      specs.map((spec) => generateOne(spec.visualDirection))
+    );
+
+    let aiGeneratedCount = 0;
+    let firstWarning: string | undefined;
+
+    const scenes: CommercialSceneSlide[] = specs.map((spec, idx) => {
+      const outcome = settled[idx];
+      if (outcome.status === 'fulfilled' && outcome.value) {
+        aiGeneratedCount += 1;
+        return {
+          sceneNumber: spec.sceneNumber,
+          role: spec.role,
+          title: spec.title,
+          lowerThirdCaption: spec.defaultCaption,
+          imageUrl: outcome.value,
+          sourceType: 'ai',
+        };
+      }
+      if (outcome.status === 'rejected' && !firstWarning) {
+        firstWarning = formatFriendlyGeminiError(outcome.reason);
+      }
+      return {
+        sceneNumber: spec.sceneNumber,
+        role: spec.role,
+        title: spec.title,
+        lowerThirdCaption: spec.defaultCaption,
+        imageUrl: spec.fallbackImageUrl,
+        sourceType: 'studio-photo',
+      };
+    });
+
+    return { scenes, aiGeneratedCount, warning: firstWarning };
   },
 
   async generateNoticeText(params: {

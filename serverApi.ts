@@ -1,5 +1,7 @@
 import type { Express, Request, Response } from 'express';
 import { GoogleGenAI, Type } from '@google/genai';
+import type { CommercialSceneSlide, RealisticAdCastTheme } from './src/types';
+import { buildCommercialSceneSpecs } from './src/services/commercialScenes';
 
 // Shared server-side Gemini client initialized with required telemetry header
 function getAiClient(): GoogleGenAI {
@@ -428,6 +430,124 @@ Composition & Unique Art Direction (Variation #${variationSeed}): ${chosenFramin
       }
 
       res.json({ imageUrl });
+    } catch (err) {
+      const status = getErrorStatus(err);
+      res.status(status >= 400 && status < 600 ? status : 500).json({
+        error: getErrorMessage(err),
+      });
+    }
+  });
+
+  // 2b. Multi-Scene Photorealistic Commercial Ad Generator (4 Scenes)
+  app.post('/api/ai/video-scenes', async (req: Request, res: Response) => {
+    try {
+      const topic = safeStr(req.body?.topic, 500);
+      const customPrompt = safeStr(req.body?.customPrompt, 800);
+      const variationSeed = Number(req.body?.variationSeed) || Math.floor(Math.random() * 1000000);
+      const businessName = safeStr(req.body?.businessName, 140) || 'Local Business';
+      const category = safeStr(req.body?.category, 80) || 'Business';
+      const tone = safeStr(req.body?.tone, 40) || 'Professional';
+      const aspectRatio = safeStr(req.body?.aspectRatio, 10) || '9:16';
+      const allowedRatios = new Set(['1:1', '3:4', '4:3', '9:16', '16:9']);
+      const safeRatio = allowedRatios.has(aspectRatio) ? aspectRatio : '9:16';
+
+      const rawCast = safeStr(req.body?.adCastTheme, 40) as RealisticAdCastTheme;
+      const validCasts = new Set<RealisticAdCastTheme>([
+        'all-in-one',
+        'teacher-classroom',
+        'human-students',
+        'animal-mascot',
+        'utility-gadgets',
+        'custom-prompt-only',
+      ]);
+      const adCastTheme: RealisticAdCastTheme = validCasts.has(rawCast) ? rawCast : 'all-in-one';
+
+      if (!topic && !customPrompt) {
+        res.status(400).json({ error: 'Topic or custom prompt is required to generate commercial scenes.' });
+        return;
+      }
+
+      const ai = getAiClient();
+      const specs = buildCommercialSceneSpecs({
+        topic,
+        customPrompt,
+        businessName,
+        category,
+        tone,
+        adCastTheme,
+        variationSeed,
+      });
+
+      const imageModels = [
+        'gemini-3.1-flash-lite-image',
+        'gemini-2.5-flash-image',
+        'gemini-nano-banana-2.1',
+      ];
+
+      async function generateSingleSceneImage(visualPrompt: string): Promise<string> {
+        let lastErr: unknown;
+        for (const imgModel of imageModels) {
+          try {
+            const resp = await ai.models.generateContent({
+              model: imgModel,
+              contents: { parts: [{ text: visualPrompt }] },
+              config: { imageConfig: { aspectRatio: safeRatio } },
+            });
+            for (const part of resp.candidates?.[0]?.content?.parts ?? []) {
+              if (part.inlineData?.data) {
+                const mime = part.inlineData.mimeType ?? 'image/png';
+                return `data:${mime};base64,${part.inlineData.data}`;
+              }
+            }
+          } catch (err) {
+            lastErr = err;
+            if (!isRetryableGeminiError(err)) {
+              throw err;
+            }
+          }
+        }
+        throw lastErr ?? new Error('Unable to generate scene image');
+      }
+
+      const settled = await Promise.allSettled(
+        specs.map((spec) => generateSingleSceneImage(spec.visualDirection))
+      );
+
+      let aiGeneratedCount = 0;
+      let firstError: unknown = null;
+
+      const scenes: CommercialSceneSlide[] = specs.map((spec, idx) => {
+        const outcome = settled[idx];
+        if (outcome.status === 'fulfilled' && outcome.value) {
+          aiGeneratedCount += 1;
+          return {
+            sceneNumber: spec.sceneNumber,
+            role: spec.role,
+            title: spec.title,
+            lowerThirdCaption: spec.defaultCaption,
+            imageUrl: outcome.value,
+            sourceType: 'ai',
+          };
+        }
+        if (outcome.status === 'rejected' && !firstError) {
+          firstError = outcome.reason;
+        }
+        return {
+          sceneNumber: spec.sceneNumber,
+          role: spec.role,
+          title: spec.title,
+          lowerThirdCaption: spec.defaultCaption,
+          imageUrl: spec.fallbackImageUrl,
+          sourceType: 'studio-photo',
+        };
+      });
+
+      res.json({
+        scenes,
+        aiGeneratedCount,
+        adCastTheme,
+        warning: aiGeneratedCount === 0 && firstError ? getErrorMessage(firstError) : undefined,
+      });
     } catch (err) {
       const status = getErrorStatus(err);
       res.status(status >= 400 && status < 600 ? status : 500).json({

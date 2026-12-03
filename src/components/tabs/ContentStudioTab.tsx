@@ -1,11 +1,13 @@
 import { useState, type FormEvent } from 'react';
 import {
   Check,
+  Clapperboard,
   Clock,
   Copy,
   Film,
   Image as ImageIcon,
   Loader2,
+  RefreshCw,
   Send,
   Sparkles,
   Type as TypeIcon,
@@ -14,13 +16,19 @@ import {
 import type {
   BusinessProfile,
   CaptionVariation,
+  CommercialSceneSlide,
   ContentLanguage,
   ContentTone,
   CreativeEnhancements,
   GeneratedAsset,
   MediaFormat,
+  RealisticAdCastTheme,
 } from '../../types';
 import { apiService } from '../../services/apiService';
+import {
+  AD_CAST_THEME_OPTIONS,
+  getDefaultCommercialScenes,
+} from '../../services/commercialScenes';
 import { generateDynamicPromptBackdrop } from '../../services/dynamicBackdropGenerator';
 import { storageService } from '../../services/storageService';
 import { BrandOverlayCanvas } from '../BrandOverlayCanvas';
@@ -32,24 +40,24 @@ import {
 
 const PROMPT_EXAMPLE_CHIPS: ReadonlyArray<{ label: string; prompt: string }> = [
   {
-    label: 'Cyber Computer Lab',
+    label: 'Indian Computer Lab & Students',
     prompt:
-      'Glowing neon blue cyber computer lab with students learning coding and Tally Prime on sleek modern monitors, energetic tech lighting',
+      'Realistic sunlit Indian computer training institute classroom with smiling teacher guiding students on modern desktop PCs, natural daylight photography',
   },
   {
-    label: 'Bullish Trading Desk',
+    label: 'Home Desk + Cute Puppy Reaction',
     prompt:
-      'Dark emerald and metallic gold stock market trading screens with rising bullish chart arrows, dramatic studio contrast',
+      'Young Indian student looking excitedly at smartphone next to an adorable curious Golden Retriever puppy on a bright cozy sofa, natural DSLR bokeh',
   },
   {
-    label: 'Festive Red & Gold',
+    label: 'Stock Market Desk & Chai',
+    prompt:
+      'Close-up photorealistic Indian workspace desk with modern laptop displaying clean green stock charts, notebook, smartphone, and warm chai cup',
+  },
+  {
+    label: 'Festive Red & Gold Banner',
     prompt:
       'Vibrant festive crimson and gold Durga Puja celebration mood with warm glowing diyas, sparkles, and celebratory ribbons',
-  },
-  {
-    label: 'Minimal Studio Spotlight',
-    prompt:
-      'Luxury minimal dark studio spotlight with clean editorial framing, golden rim light, and crisp premium contrast',
   },
   {
     label: 'বাংলা কম্পিউটার ক্লাস',
@@ -93,6 +101,10 @@ export function ContentStudioTab({
     const existing = storageService.getAssets(business.id);
     return existing[0]?.customPrompt ?? '';
   });
+  const [adCastTheme, setAdCastTheme] = useState<RealisticAdCastTheme>(() => {
+    const existing = storageService.getAssets(business.id);
+    return existing[0]?.adCastTheme ?? 'all-in-one';
+  });
   const [language, setLanguage] = useState<ContentLanguage>('Bilingual');
   const [tone, setTone] = useState<ContentTone>('Exciting');
   const [format, setFormat] = useState<MediaFormat>('Photo Banner');
@@ -129,14 +141,48 @@ export function ContentStudioTab({
       seed: 101,
     });
   });
+
+  const [videoScenes, setVideoScenes] = useState<CommercialSceneSlide[]>(() => {
+    const savedScenes = storageService.getAssets(business.id)[0]?.sceneImages;
+    if (Array.isArray(savedScenes) && savedScenes.length >= 2) {
+      return savedScenes;
+    }
+    return getDefaultCommercialScenes({
+      topic: 'ADCA & Tally Prime New Batch Admissions Open with Free Demo Class',
+      businessName: business.name,
+      category: business.category,
+      tone: 'Exciting',
+      adCastTheme: 'all-in-one',
+      variationSeed: 101,
+    });
+  });
+
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const activeCaption = captions[selectedIdx];
+  const selectedCastInfo =
+    AD_CAST_THEME_OPTIONS.find((opt) => opt.id === adCastTheme) ||
+    AD_CAST_THEME_OPTIONS[0];
 
   function updateVideoDuration(nextSec: number) {
     const clamped = Math.min(60, Math.max(3, Math.round(nextSec || 15)));
     setVideoDurationSeconds(clamped);
     setEnhancements((prev) => ({ ...prev, videoDurationSeconds: clamped }));
+  }
+
+  function handleCastThemeChange(nextTheme: RealisticAdCastTheme) {
+    setAdCastTheme(nextTheme);
+    setVideoScenes(
+      getDefaultCommercialScenes({
+        topic: topic.trim() || business.name,
+        customPrompt: customPrompt.trim(),
+        businessName: business.name,
+        category: business.category,
+        tone,
+        adCastTheme: nextTheme,
+        variationSeed: generationSeed,
+      })
+    );
   }
 
   function formatFullCaption(c: CaptionVariation): string {
@@ -145,6 +191,29 @@ export function ContentStudioTab({
       .map((h) => (h.startsWith('#') ? h : `#${h.replace(/\s+/g, '')}`))
       .join(' ');
     return `${c.headline}\n\n${c.body}\n\n${bulletLines}\n\n${c.cta}\n\n${tags}`;
+  }
+
+  function mergeCaptionsIntoScenes(
+    baseScenes: CommercialSceneSlide[],
+    cap?: CaptionVariation
+  ): CommercialSceneSlide[] {
+    if (!cap) return baseScenes;
+    const bodySentence = cap.body.split(/[.!?।]/)[0]?.trim();
+    return baseScenes.map((scene, idx) => {
+      if (idx === 0 && cap.headline) {
+        return { ...scene, lowerThirdCaption: cap.headline };
+      }
+      if (idx === 1 && bodySentence) {
+        return { ...scene, lowerThirdCaption: bodySentence.slice(0, 88) };
+      }
+      if (idx === 2 && cap.bullets[0]) {
+        return { ...scene, lowerThirdCaption: cap.bullets[0] };
+      }
+      if (idx === 3 && cap.cta) {
+        return { ...scene, lowerThirdCaption: cap.cta };
+      }
+      return scene;
+    });
   }
 
   async function handleGenerateAll(e: FormEvent) {
@@ -163,23 +232,41 @@ export function ContentStudioTab({
 
     const trimmedTopic = topic.trim();
     const trimmedPrompt = customPrompt.trim();
+    const castContextPrompt =
+      adCastTheme !== 'custom-prompt-only' && !trimmedPrompt
+        ? `${selectedCastInfo.shortLabel} photorealistic Indian commercial scene`
+        : trimmedPrompt;
 
     try {
       const copyPromise = apiService.generateCaptions({
         topic: trimmedTopic,
-        customPrompt: trimmedPrompt || undefined,
+        customPrompt: castContextPrompt || undefined,
         variationSeed: freshSeed,
         language,
         tone,
         business,
       });
 
+      const scenesPromise =
+        format === 'Short Promo Video'
+          ? apiService.generateVideoScenes({
+              topic: trimmedTopic,
+              customPrompt: trimmedPrompt || undefined,
+              variationSeed: freshSeed,
+              businessName: business.name,
+              category: business.category,
+              tone,
+              adCastTheme,
+              aspectRatio: enhancements.aspectRatio,
+            })
+          : Promise.resolve(null);
+
       const imagePromise =
-        format !== 'Text Caption Only'
+        format === 'Photo Banner'
           ? apiService
               .generatePosterImage({
                 topic: trimmedTopic,
-                customPrompt: trimmedPrompt || undefined,
+                customPrompt: castContextPrompt || undefined,
                 variationSeed: freshSeed,
                 businessName: business.name,
                 category: business.category,
@@ -207,15 +294,51 @@ export function ContentStudioTab({
               })
           : Promise.resolve(undefined);
 
-      const [generatedCaptions, generatedImg] = await Promise.all([
+      const [generatedCaptions, generatedImg, generatedScenesResult] = await Promise.all([
         copyPromise,
         imagePromise,
+        scenesPromise,
       ]);
 
       setCaptions(generatedCaptions);
       setSelectedIdx(0);
-      if (generatedImg) {
-        setPosterImageUrl(generatedImg);
+
+      let finalScenes = videoScenes;
+      let finalPoster = generatedImg || posterImageUrl;
+
+      if (generatedScenesResult && generatedScenesResult.scenes.length > 0) {
+        finalScenes = mergeCaptionsIntoScenes(
+          generatedScenesResult.scenes,
+          generatedCaptions[0]
+        );
+        setVideoScenes(finalScenes);
+        finalPoster = finalScenes[0]?.imageUrl || finalPoster;
+        setPosterImageUrl(finalPoster);
+
+        if (generatedScenesResult.aiGeneratedCount > 0) {
+          onNotify(
+            'success',
+            `Generated ${generatedScenesResult.aiGeneratedCount} live photorealistic ad scenes`,
+            `Commercial 4-scene reel ready for ${videoDurationSeconds}s playback & export.`
+          );
+        } else {
+          onNotify(
+            'info',
+            'Loaded photorealistic studio ad cast',
+            generatedScenesResult.warning
+              ? `Gemini image quota busy (${generatedScenesResult.warning}). Loaded built-in 4-scene realistic photography cast.`
+              : 'Loaded built-in 4-scene realistic commercial photography cast.'
+          );
+        }
+      } else {
+        if (generatedImg) {
+          setPosterImageUrl(generatedImg);
+        }
+        onNotify(
+          'success',
+          'Unique campaign creative generated',
+          `Created fresh copy & layout variation for ${business.name}.`
+        );
       }
 
       const asset: GeneratedAsset = {
@@ -223,21 +346,18 @@ export function ContentStudioTab({
         businessId: business.id,
         topic: trimmedTopic,
         customPrompt: trimmedPrompt || undefined,
+        adCastTheme,
         language,
         tone,
         format,
         videoDurationSeconds:
           format === 'Short Promo Video' ? videoDurationSeconds : undefined,
         captions: generatedCaptions,
-        imageUrl: generatedImg,
+        imageUrl: finalPoster,
+        sceneImages: format === 'Short Promo Video' ? finalScenes : undefined,
         createdAt: new Date().toISOString(),
       };
       storageService.saveAsset(asset);
-      onNotify(
-        'success',
-        'Unique campaign creative generated',
-        `Created fresh copy & layout variation for ${business.name}.`
-      );
     } catch (err) {
       onNotify(
         'error',
@@ -250,13 +370,49 @@ export function ContentStudioTab({
     }
   }
 
-  async function handleRegenerateImageOnly() {
+  async function handleRegenerateVisualsOnly() {
     if (!topic.trim()) return;
     const freshSeed = Date.now() + Math.floor(Math.random() * 100000);
     setGenerationSeed(freshSeed);
     setLoadingImage(true);
     const trimmedTopic = topic.trim();
     const trimmedPrompt = customPrompt.trim();
+
+    if (format === 'Short Promo Video') {
+      try {
+        const res = await apiService.generateVideoScenes({
+          topic: trimmedTopic,
+          customPrompt: trimmedPrompt || undefined,
+          variationSeed: freshSeed,
+          businessName: business.name,
+          category: business.category,
+          tone,
+          adCastTheme,
+          aspectRatio: enhancements.aspectRatio,
+        });
+        const merged = mergeCaptionsIntoScenes(res.scenes, activeCaption);
+        setVideoScenes(merged);
+        if (merged[0]?.imageUrl) {
+          setPosterImageUrl(merged[0].imageUrl);
+        }
+        if (res.aiGeneratedCount > 0) {
+          onNotify(
+            'success',
+            `Regenerated ${res.aiGeneratedCount} realistic ad scenes`,
+            'Updated all 4 scenes in your video storyboard.'
+          );
+        } else {
+          onNotify(
+            'info',
+            'Applied studio commercial scenes',
+            res.warning || 'Loaded built-in photorealistic commercial cast.'
+          );
+        }
+      } finally {
+        setLoadingImage(false);
+      }
+      return;
+    }
 
     try {
       const img = await apiService.generatePosterImage({
@@ -291,6 +447,20 @@ export function ContentStudioTab({
     } finally {
       setLoadingImage(false);
     }
+  }
+
+  function handleSelectCaption(idx: number) {
+    setSelectedIdx(idx);
+    const chosen = captions[idx];
+    if (chosen) {
+      setVideoScenes((prev) => mergeCaptionsIntoScenes(prev, chosen));
+    }
+  }
+
+  function handleUpdateSceneCaption(sceneIdx: number, nextCaption: string) {
+    setVideoScenes((prev) =>
+      prev.map((sc, i) => (i === sceneIdx ? { ...sc, lowerThirdCaption: nextCaption } : sc))
+    );
   }
 
   function handleCopyCaption(c: CaptionVariation) {
@@ -328,7 +498,7 @@ export function ContentStudioTab({
                 key={fmt}
                 type="button"
                 onClick={() => setFormat(fmt)}
-                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   format === fmt
                     ? 'bg-white text-slate-900 shadow-sm'
                     : 'text-slate-600 hover:text-slate-900'
@@ -387,8 +557,40 @@ export function ContentStudioTab({
           </div>
         </div>
 
+        {/* Realistic Ad Cast & Scene Theme Selector */}
+        <div className="border-t border-slate-100 pt-4 space-y-2.5">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-end">
+            <div className="lg:col-span-6">
+              <label
+                htmlFor="realistic-ad-cast-select"
+                className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-900 mb-1.5"
+              >
+                <Clapperboard className="h-3.5 w-3.5 text-blue-700" />
+                Realistic Ad Cast & Scene Theme
+              </label>
+              <select
+                id="realistic-ad-cast-select"
+                value={adCastTheme}
+                onChange={(e) => handleCastThemeChange(e.target.value as RealisticAdCastTheme)}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-medium text-slate-900 focus:border-blue-600 focus:outline-none"
+              >
+                {AD_CAST_THEME_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="lg:col-span-6">
+              <p className="text-xs text-slate-600 leading-relaxed pb-1">
+                {selectedCastInfo.description}
+              </p>
+            </div>
+          </div>
+        </div>
+
         {/* Dedicated Custom Visual & Video Prompt Input */}
-        <div className="rounded-xl border border-blue-200/80 bg-blue-50/40 p-4 space-y-2.5">
+        <div className="border-t border-slate-100 pt-4 space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <label className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-900">
               <Wand2 className="h-3.5 w-3.5 text-blue-700" />
@@ -420,7 +622,7 @@ export function ContentStudioTab({
                 key={chip.label}
                 type="button"
                 onClick={() => setCustomPrompt(chip.prompt)}
-                className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-blue-400 hover:bg-blue-50 hover:text-blue-800 transition-colors"
+                className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-blue-400 hover:bg-blue-50 hover:text-blue-800 transition-colors"
               >
                 + {chip.label}
               </button>
@@ -430,7 +632,7 @@ export function ContentStudioTab({
 
         {/* Video Duration / Time Slot Selector (Shown when Short Promo Video is selected) */}
         {format === 'Short Promo Video' && (
-          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+          <div className="border-t border-slate-100 pt-4 space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
                 <Clock className="h-4 w-4 text-blue-700" />
@@ -439,7 +641,7 @@ export function ContentStudioTab({
                 </span>
               </div>
               <span className="text-[11px] font-medium text-slate-500">
-                Scenes, transitions, timeline & exported .webm length match your exact seconds
+                4 commercial scenes, dissolve transitions, timeline & exported .webm length match your exact seconds
               </span>
             </div>
 
@@ -451,13 +653,13 @@ export function ContentStudioTab({
                     key={preset.seconds}
                     type="button"
                     onClick={() => updateVideoDuration(preset.seconds)}
-                    className={`rounded-lg border px-3 py-1.5 text-left transition-colors ${
+                    className={`rounded-lg border px-3 py-1.5 text-left transition-colors whitespace-nowrap shrink-0 ${
                       active
                         ? 'border-blue-700 bg-blue-700 text-white shadow-sm'
                         : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
                     }`}
                   >
-                    <span className="text-xs font-bold">{preset.label}</span>
+                    <span className="text-xs font-bold tabular-nums">{preset.label}</span>
                     <span
                       className={`ml-1.5 text-[11px] ${
                         active ? 'text-blue-100' : 'text-slate-500'
@@ -493,7 +695,7 @@ export function ContentStudioTab({
                     }
                   }}
                   onBlur={() => updateVideoDuration(videoDurationSeconds)}
-                  className="w-14 rounded border border-slate-200 px-1.5 py-0.5 text-xs font-mono font-bold text-slate-900 text-center focus:border-blue-600 focus:outline-none"
+                  className="w-14 rounded border border-slate-200 px-1.5 py-0.5 text-xs font-mono font-bold tabular-nums text-slate-900 text-center focus:border-blue-600 focus:outline-none"
                 />
               </div>
             </div>
@@ -515,7 +717,7 @@ export function ContentStudioTab({
             <span>
               Canvas: <strong className="text-slate-700">{enhancements.aspectRatio}</strong>
               {format === 'Short Promo Video'
-                ? ` · Duration: ${Math.min(60, Math.max(3, Math.round(videoDurationSeconds || 15)))}s · Audio: ${enhancements.musicMood}`
+                ? ` · Duration: ${Math.min(60, Math.max(3, Math.round(videoDurationSeconds || 15)))}s · Cast: ${selectedCastInfo.shortLabel} · Audio: ${enhancements.musicMood}`
                 : ''}
             </span>
           </div>
@@ -524,29 +726,33 @@ export function ContentStudioTab({
             {format !== 'Text Caption Only' && (
               <button
                 type="button"
-                onClick={handleRegenerateImageOnly}
+                onClick={handleRegenerateVisualsOnly}
                 disabled={loadingImage}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60 whitespace-nowrap shrink-0"
               >
                 {loadingImage ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 ) : (
                   <ImageIcon className="h-3.5 w-3.5" />
                 )}
-                New AI Visual Only
+                {format === 'Short Promo Video' ? 'Regenerate 4 Ad Scenes' : 'New AI Visual Only'}
               </button>
             )}
             <button
               type="submit"
               disabled={loadingCopy || loadingImage}
-              className="inline-flex items-center gap-2 rounded-lg bg-blue-700 px-5 py-2.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60 transition-colors"
+              className="inline-flex items-center gap-2 rounded-lg bg-blue-700 px-5 py-2.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
             >
               {loadingCopy ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
               ) : (
                 <Sparkles className="h-4 w-4" />
               )}
-              {loadingCopy ? 'Generating with Gemini...' : 'Generate Copy & Creative'}
+              {loadingCopy
+                ? format === 'Short Promo Video'
+                  ? 'Creating 4 Realistic Scenes...'
+                  : 'Generating with Gemini...'
+                : 'Generate Copy & Creative'}
             </button>
           </div>
         </div>
@@ -574,7 +780,7 @@ export function ContentStudioTab({
               3 High-Converting AI Caption Variations
             </h3>
             <span className="text-xs text-slate-500">
-              Click any variation to bind its headline to the Poster / Video Canvas
+              Click any variation to bind its headline & captions to the Poster / Video Canvas
             </span>
           </div>
 
@@ -584,7 +790,7 @@ export function ContentStudioTab({
               return (
                 <div
                   key={cap.id}
-                  onClick={() => setSelectedIdx(idx)}
+                  onClick={() => handleSelectCaption(idx)}
                   className={`cursor-pointer rounded-xl border bg-white p-5 flex flex-col justify-between transition-all ${
                     isSelected
                       ? 'border-blue-700 ring-2 ring-blue-700/15'
@@ -650,7 +856,7 @@ export function ContentStudioTab({
         </div>
       ) : null}
 
-      {/* Visual Creative Canvas: Photo Poster OR Short Promo Video */}
+      {/* Visual Creative Canvas: Photo Poster OR 4-Scene Commercial Short Promo Video */}
       {format === 'Photo Banner' && (
         <BrandOverlayCanvas
           business={business}
@@ -672,25 +878,96 @@ export function ContentStudioTab({
       )}
 
       {format === 'Short Promo Video' && (
-        <PromoVideoCanvas
-          business={business}
-          imageUrl={posterImageUrl}
-          headline={activeCaption?.headline || topic}
-          bullets={
-            activeCaption?.bullets ?? [
-              '100% Practical Hands-On Training',
-              'Experienced Faculty & Certification',
-              'Morning & Evening Batches Available',
-            ]
-          }
-          cta={activeCaption?.cta || `Call / WhatsApp ${business.whatsappNumber} Now!`}
-          aspect={enhancements.aspectRatio}
-          enhancements={enhancements}
-          durationSeconds={videoDurationSeconds}
-          customPrompt={customPrompt}
-          storyBody={activeCaption?.body}
-          generationSeed={generationSeed}
-        />
+        <div className="space-y-5">
+          {/* 4-Scene Photorealistic Commercial Storyboard Strip */}
+          <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="font-display text-sm font-bold text-slate-900">
+                  4-Scene Realistic Commercial Storyboard ({selectedCastInfo.shortLabel})
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Edit any scene’s lower-third commercial subtitle or regenerate all 4 photorealistic scenes
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleRegenerateVisualsOnly}
+                disabled={loadingImage}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60 self-start sm:self-auto whitespace-nowrap shrink-0"
+              >
+                {loadingImage ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="h-3.5 w-3.5" />
+                )}
+                Regenerate 4 Ad Scenes
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+              {videoScenes.slice(0, 4).map((scene, sIdx) => (
+                <div
+                  key={`${scene.sceneNumber}_${sIdx}`}
+                  className="rounded-lg border border-slate-200 bg-slate-50/60 p-2.5 space-y-2"
+                >
+                  <div className="aspect-[4/3] w-full overflow-hidden rounded-md bg-slate-900">
+                    {loadingImage ? (
+                      <div className="w-full h-full animate-pulse bg-slate-200 flex items-center justify-center">
+                        <Loader2 className="h-5 w-5 animate-spin text-slate-400" />
+                      </div>
+                    ) : (
+                      <img
+                        src={scene.imageUrl}
+                        alt={scene.title}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                    )}
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                      <span className="font-semibold text-slate-800 truncate">
+                        {scene.title}
+                      </span>
+                      <span className="shrink-0">
+                        {scene.sourceType === 'ai' ? 'Live AI' : 'Studio'}
+                      </span>
+                    </div>
+                    <input
+                      type="text"
+                      value={scene.lowerThirdCaption}
+                      onChange={(e) => handleUpdateSceneCaption(sIdx, e.target.value)}
+                      placeholder="Lower-third commercial caption..."
+                      className="w-full rounded border border-slate-200 bg-white px-2 py-1 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <PromoVideoCanvas
+            business={business}
+            imageUrl={posterImageUrl}
+            scenes={videoScenes}
+            headline={activeCaption?.headline || topic}
+            bullets={
+              activeCaption?.bullets ?? [
+                '100% Practical Hands-On Training',
+                'Experienced Faculty & Certification',
+                'Morning & Evening Batches Available',
+              ]
+            }
+            cta={activeCaption?.cta || `Call / WhatsApp ${business.whatsappNumber} Now!`}
+            aspect={enhancements.aspectRatio}
+            enhancements={enhancements}
+            durationSeconds={videoDurationSeconds}
+            customPrompt={customPrompt}
+            storyBody={activeCaption?.body}
+            generationSeed={generationSeed}
+          />
+        </div>
       )}
     </div>
   );

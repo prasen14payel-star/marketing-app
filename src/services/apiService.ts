@@ -1,9 +1,12 @@
 import type {
   BusinessProfile,
   CaptionVariation,
+  CommercialSceneSlide,
   ContentLanguage,
   ContentTone,
+  RealisticAdCastTheme,
 } from '../types';
+import { getDefaultCommercialScenes } from './commercialScenes';
 import { clientGeminiFallback, formatFriendlyGeminiError } from './clientGeminiFallback';
 import type {
   FacebookAccountTypeOption,
@@ -120,6 +123,63 @@ export const apiService = {
       }
       throw err;
     }
+  },
+
+  async generateVideoScenes(params: {
+    topic: string;
+    customPrompt?: string;
+    variationSeed?: number;
+    businessName: string;
+    category: string;
+    tone: string;
+    adCastTheme?: RealisticAdCastTheme;
+    aspectRatio?: '1:1' | '3:4' | '4:3' | '9:16' | '16:9';
+  }): Promise<{
+    scenes: CommercialSceneSlide[];
+    aiGeneratedCount: number;
+    warning?: string;
+  }> {
+    try {
+      const data = await postJson<{
+        scenes?: CommercialSceneSlide[];
+        aiGeneratedCount?: number;
+        warning?: string;
+      }>('/api/ai/video-scenes', params, 45000);
+      if (Array.isArray(data?.scenes) && data.scenes.length > 0) {
+        return {
+          scenes: data.scenes,
+          aiGeneratedCount: Number(data.aiGeneratedCount ?? 0),
+          warning: data.warning,
+        };
+      }
+    } catch (err) {
+      if (shouldFallback(err)) {
+        try {
+          return await clientGeminiFallback.generateVideoScenes(params);
+        } catch (clientErr) {
+          return {
+            scenes: getDefaultCommercialScenes(params),
+            aiGeneratedCount: 0,
+            warning:
+              clientErr instanceof Error
+                ? clientErr.message
+                : 'Loaded built-in studio commercial scenes.',
+          };
+        }
+      }
+      return {
+        scenes: getDefaultCommercialScenes(params),
+        aiGeneratedCount: 0,
+        warning:
+          err instanceof Error
+            ? err.message
+            : 'Loaded built-in studio commercial scenes.',
+      };
+    }
+    return {
+      scenes: getDefaultCommercialScenes(params),
+      aiGeneratedCount: 0,
+    };
   },
 
   async generateNoticeText(params: {
