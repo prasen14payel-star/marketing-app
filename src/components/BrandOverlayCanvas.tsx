@@ -1,12 +1,34 @@
-import { useEffect, useRef, useState } from 'react';
-import { Dices, Download, Loader2, Send, Shuffle, Sliders, Sparkles, Wand2 } from 'lucide-react';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import {
+  Dices,
+  Download,
+  Eraser,
+  Loader2,
+  Palette,
+  Send,
+  Shuffle,
+  Sliders,
+  Sparkles,
+  Tag,
+  Upload,
+  UserCheck,
+  Wand2,
+  X,
+} from 'lucide-react';
 import type {
+  AgencyTemplateId,
+  AgencyThemeId,
   BadgePlacement,
   BusinessProfile,
   CreativeEnhancements,
   CreativeFormatRatio,
   TypographyPairing,
 } from '../types';
+import {
+  AGENCY_TEMPLATE_OPTIONS,
+  AGENCY_THEME_PRESETS,
+  renderAgencyPosterTemplate,
+} from '../services/agencyPosterRenderer';
 import { apiService } from '../services/apiService';
 import {
   derivePromptTheme,
@@ -14,8 +36,10 @@ import {
 } from '../services/dynamicBackdropGenerator';
 import { PRESET_BACKDROPS } from '../services/festivalData';
 import { JIT_DEFAULT_LOGO_URL } from '../services/storageService';
+import { processSubjectCutout } from '../utils/cutoutProcessor';
 
 export type OverlayLayout =
+  | AgencyTemplateId
   | 'bottom-bar'
   | 'top-bottom'
   | 'floating-card'
@@ -28,6 +52,7 @@ export type OverlayLayout =
   | 'neon-tech';
 
 export const OVERLAY_LAYOUT_OPTIONS: ReadonlyArray<{ id: OverlayLayout; label: string }> = [
+  ...AGENCY_TEMPLATE_OPTIONS.map((t) => ({ id: t.id, label: `${t.code}: ${t.label}` })),
   { id: 'bottom-bar', label: 'Bottom Bar' },
   { id: 'top-bottom', label: 'Top & Bottom' },
   { id: 'floating-card', label: 'Floating Card' },
@@ -39,6 +64,44 @@ export const OVERLAY_LAYOUT_OPTIONS: ReadonlyArray<{ id: OverlayLayout; label: s
   { id: 'bold-magazine', label: 'Bold Magazine' },
   { id: 'neon-tech', label: 'Neon Tech' },
 ];
+
+const CLASSIC_OVERLAY_OPTIONS = OVERLAY_LAYOUT_OPTIONS.filter(
+  (o) => !o.id.startsWith('agency-')
+);
+
+const AGENCY_OFFER_PRESETS = [
+  'ADMISSIONS OPEN',
+  '50% OFF',
+  'FREE DEMO CLASS',
+  'ENROLL NOW',
+] as const;
+
+const PRESENTER_ROLES = [
+  {
+    id: 'student',
+    label: 'Student Pointing',
+    prompt:
+      'Isolated studio portrait photograph of a smiling young Indian college student wearing smart casual attire pointing hand sideways toward the left, clean solid pure white studio background, sharp commercial key lighting',
+  },
+  {
+    id: 'teacher',
+    label: 'Teacher / Mentor',
+    prompt:
+      'Isolated studio portrait photograph of a confident friendly Indian teacher holding a tablet and gesturing toward the left, clean solid pure white studio background, crisp studio lighting',
+  },
+  {
+    id: 'shopper',
+    label: 'Happy Shopper',
+    prompt:
+      'Isolated studio portrait photograph of an excited Indian shopper holding colorful shopping bags smiling brightly, clean solid pure white studio background, crisp commercial studio photography',
+  },
+  {
+    id: 'executive',
+    label: 'Tech Executive',
+    prompt:
+      'Isolated studio portrait photograph of a modern Indian tech professional holding a sleek laptop smiling warmly, clean solid pure white studio background, studio rim light',
+  },
+] as const;
 
 const TYPOGRAPHY_OPTIONS: ReadonlyArray<{
   id: TypographyPairing;
@@ -115,6 +178,7 @@ interface BrandOverlayCanvasProps {
   onAspectChange?: (ratio: CreativeFormatRatio) => void;
   onImageBackdropChange?: (url: string) => void;
   onCustomPromptChange?: (prompt: string) => void;
+  onOfferBadgeChange?: (badge: string) => void;
   onExportForSocial?: (dataUrl: string) => void;
   onNotify?: (type: 'success' | 'error' | 'info', title: string, desc?: string) => void;
 }
@@ -130,6 +194,7 @@ export function BrandOverlayCanvas({
   onAspectChange,
   onImageBackdropChange,
   onCustomPromptChange,
+  onOfferBadgeChange,
   onExportForSocial,
   onNotify,
 }: BrandOverlayCanvasProps) {
@@ -144,7 +209,26 @@ export function BrandOverlayCanvas({
     imageUrl ? [{ id: 'art_initial', url: imageUrl, label: 'Initial' }] : []
   );
 
-  const [layout, setLayout] = useState<OverlayLayout>('bottom-bar');
+  // Commercial Agency Template, Theme, Cutout Subject & Offer Badge State
+  const [layout, setLayout] = useState<OverlayLayout>('agency-dual-curve');
+  const [agencyThemeId, setAgencyThemeId] = useState<AgencyThemeId>(
+    enhancements?.agencyTheme || 'royal-purple-gold'
+  );
+  const [localOfferBadge, setLocalOfferBadge] = useState<string>(
+    enhancements?.offerBadge || 'ADMISSIONS OPEN'
+  );
+  const [rawSubjectUrl, setRawSubjectUrl] = useState<string>(
+    enhancements?.featureImageUrl || ''
+  );
+  const [processedSubjectUrl, setProcessedSubjectUrl] = useState<string>(
+    enhancements?.featureImageUrl || ''
+  );
+  const [autoRemoveBg, setAutoRemoveBg] = useState<boolean>(true);
+  const [processingCutout, setProcessingCutout] = useState<boolean>(false);
+  const [generatingPresenter, setGeneratingPresenter] = useState<boolean>(false);
+  const [presenterRole, setPresenterRole] = useState<(typeof PRESENTER_ROLES)[number]['id']>('student');
+  const [showClassicLayouts, setShowClassicLayouts] = useState<boolean>(false);
+
   const [typography, setTypography] = useState<TypographyPairing>('modern-jakarta');
   const [badgePlacement, setBadgePlacement] = useState<BadgePlacement>('top-right');
   const [overlayText, setOverlayText] = useState(headline);
@@ -157,6 +241,9 @@ export function BrandOverlayCanvas({
   );
 
   const activeRatio: CreativeFormatRatio = enhancements?.aspectRatio || localRatio;
+  const activeAgencyTheme =
+    AGENCY_THEME_PRESETS.find((t) => t.id === agencyThemeId) || AGENCY_THEME_PRESETS[0];
+  const isAgencyTemplate = layout.startsWith('agency-');
   const W = 1080;
   const H = activeRatio === '9:16' ? 1920 : 1080;
 
@@ -202,6 +289,53 @@ export function BrandOverlayCanvas({
     }
   }, [enhancements?.aspectRatio]);
 
+  useEffect(() => {
+    if (enhancements?.offerBadge !== undefined && enhancements.offerBadge.trim() !== '') {
+      setLocalOfferBadge(enhancements.offerBadge);
+    }
+  }, [enhancements?.offerBadge]);
+
+  useEffect(() => {
+    if (enhancements?.featureImageUrl) {
+      setRawSubjectUrl(enhancements.featureImageUrl);
+    }
+  }, [enhancements?.featureImageUrl]);
+
+  // Process solid/white background cutout whenever subject photo or toggle updates
+  useEffect(() => {
+    let active = true;
+    if (!rawSubjectUrl) {
+      setProcessedSubjectUrl('');
+      setProcessingCutout(false);
+      return;
+    }
+
+    setProcessingCutout(true);
+    void processSubjectCutout(rawSubjectUrl, autoRemoveBg)
+      .then((resUrl) => {
+        if (active) setProcessedSubjectUrl(resUrl);
+      })
+      .catch(() => {
+        if (active) setProcessedSubjectUrl(rawSubjectUrl);
+      })
+      .finally(() => {
+        if (active) setProcessingCutout(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [rawSubjectUrl, autoRemoveBg]);
+
+  function applyThemePreset(themeId: AgencyThemeId) {
+    setAgencyThemeId(themeId);
+    const preset = AGENCY_THEME_PRESETS.find((t) => t.id === themeId);
+    if (preset) {
+      setAccentColor(preset.accentColor);
+      setTextColor(preset.textPrimary);
+    }
+  }
+
   function applyFreshStyleFromSeed(seedNum: number) {
     const promptTheme = derivePromptTheme({
       topic: headline,
@@ -211,9 +345,16 @@ export function BrandOverlayCanvas({
       seed: seedNum,
     });
 
-    // Pick a fresh layout never equal to the current one
-    const freshLayouts = OVERLAY_LAYOUT_OPTIONS.map((o) => o.id).filter((id) => id !== layout);
-    const chosenLayout = freshLayouts[Math.abs(seedNum) % freshLayouts.length];
+    // Cycle across all 4 Commercial Agency Templates on new generation / Surprise Me
+    const agencyIds = AGENCY_TEMPLATE_OPTIONS.map((t) => t.id).filter((id) => id !== layout);
+    const chosenLayout = agencyIds[Math.abs(seedNum) % agencyIds.length];
+
+    const themePool = AGENCY_THEME_PRESETS.map((t) => t.id).filter(
+      (id) => id !== agencyThemeId
+    );
+    const chosenTheme = themePool[Math.abs(seedNum * 3) % themePool.length];
+    const presetObj =
+      AGENCY_THEME_PRESETS.find((t) => t.id === chosenTheme) || AGENCY_THEME_PRESETS[0];
 
     const typoPool = TYPOGRAPHY_OPTIONS.map((t) => t.id).filter((id) => id !== typography);
     const chosenTypo = typoPool[Math.abs(seedNum * 3) % typoPool.length];
@@ -221,15 +362,28 @@ export function BrandOverlayCanvas({
     const badgePool = BADGE_PLACEMENTS.map((b) => b.id).filter((id) => id !== badgePlacement);
     const chosenBadge = badgePool[Math.abs(seedNum * 7) % badgePool.length];
 
-    // Blend prompt-matched accent with curated palette variety
+    // Also allow classic palette updates
     const paletteChoice = STYLE_PALETTES[Math.abs(seedNum * 5) % STYLE_PALETTES.length];
     const usePromptTheme = Math.abs(seedNum) % 2 === 0;
 
     setLayout(chosenLayout);
+    setAgencyThemeId(chosenTheme);
     setTypography(chosenTypo);
     setBadgePlacement(chosenBadge);
-    setAccentColor(usePromptTheme ? promptTheme.accentColor : paletteChoice.accent);
-    setTextColor(usePromptTheme ? promptTheme.textColor : paletteChoice.text);
+    setAccentColor(
+      chosenLayout.startsWith('agency-')
+        ? presetObj.accentColor
+        : usePromptTheme
+        ? promptTheme.accentColor
+        : paletteChoice.accent
+    );
+    setTextColor(
+      chosenLayout.startsWith('agency-')
+        ? presetObj.textPrimary
+        : usePromptTheme
+        ? promptTheme.textColor
+        : paletteChoice.text
+    );
   }
 
   // Automatically vary layout, typography, badge placement, and color palette on every new generation
@@ -381,14 +535,52 @@ export function BrandOverlayCanvas({
 
     async function draw() {
       if (!ctx || cancelled) return;
-      const [bgImg, logoImg, featureImg] = await Promise.all([
+      const [bgImg, subjectImg, logoImg, featureImg] = await Promise.all([
         loadImg(localImageUrl),
+        processedSubjectUrl ? loadImg(processedSubjectUrl) : Promise.resolve(null),
         loadImg(business.logoDataUrl || JIT_DEFAULT_LOGO_URL),
         enhancements?.featureImageUrl
           ? loadImg(enhancements.featureImageUrl)
           : Promise.resolve(null),
       ]);
       if (cancelled) return;
+
+      const activeHighlights = (enhancements?.highlights ?? [])
+        .map((h) => h.trim())
+        .filter(Boolean)
+        .slice(0, 3);
+      const customCtaLabel = enhancements?.ctaLabel?.trim() || '';
+      const websiteHandle = enhancements?.websiteHandle?.trim() || '';
+
+      // Route to Commercial Graphic Agency Poster Templates (A/B/C/D)
+      if (
+        layout === 'agency-dual-curve' ||
+        layout === 'agency-circular-badge' ||
+        layout === 'agency-chalkboard-split' ||
+        layout === 'agency-geometric-neon'
+      ) {
+        renderAgencyPosterTemplate({
+          ctx,
+          W,
+          H,
+          templateId: layout,
+          theme: activeAgencyTheme,
+          business,
+          headline: overlayText || business.name,
+          subtext: overlaySubtext,
+          offerBadge: localOfferBadge || enhancements?.offerBadge || 'ADMISSIONS OPEN',
+          ctaLabel: customCtaLabel,
+          websiteHandle,
+          highlights: activeHighlights,
+          headlineFont: typoConfig.headlineFont,
+          bodyFont: typoConfig.bodyFont,
+          fontScale,
+          bgImg,
+          subjectImg: subjectImg || featureImg,
+          logoImg,
+        });
+        return;
+      }
 
       // 1. Background cover (or Split Showcase top/left visual framing)
       if (layout === 'split-showcase') {
@@ -428,13 +620,7 @@ export function BrandOverlayCanvas({
         ctx.fillRect(0, 0, W, H);
       }
 
-      const activeHighlights = (enhancements?.highlights ?? [])
-        .map((h) => h.trim())
-        .filter(Boolean)
-        .slice(0, 3);
-      const offerBadgeText = enhancements?.offerBadge?.trim() || '';
-      const customCtaLabel = enhancements?.ctaLabel?.trim() || '';
-      const websiteHandle = enhancements?.websiteHandle?.trim() || '';
+      const offerBadgeText = (localOfferBadge || enhancements?.offerBadge || '').trim();
 
       // 2. Style-specific Scrim & Atmospheric Framing
       if (layout === 'bottom-bar') {
@@ -830,6 +1016,10 @@ export function BrandOverlayCanvas({
   }, [
     business,
     localImageUrl,
+    processedSubjectUrl,
+    localOfferBadge,
+    agencyThemeId,
+    activeAgencyTheme,
     overlayText,
     overlaySubtext,
     layout,
@@ -847,17 +1037,109 @@ export function BrandOverlayCanvas({
   function handleDownloadPng() {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const url = canvas.toDataURL('image/png', 1.0);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${business.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${activeRatio.replace(':', 'x')}-poster.png`;
-    a.click();
+    try {
+      const url = canvas.toDataURL('image/png', 1.0);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${business.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${activeRatio.replace(':', 'x')}-poster.png`;
+      a.click();
+    } catch {
+      onNotify?.(
+        'error',
+        'Export blocked on external image',
+        'Please switch to a newly generated AI image or uploaded PNG cutout for clean HD download.'
+      );
+    }
   }
 
   function handleSendToAutopost() {
     const canvas = canvasRef.current;
     if (!canvas || !onExportForSocial) return;
-    onExportForSocial(canvas.toDataURL('image/png', 0.92));
+    try {
+      onExportForSocial(canvas.toDataURL('image/png', 0.92));
+    } catch {
+      onNotify?.(
+        'error',
+        'Export blocked on external image',
+        'Please switch to a newly generated AI image or uploaded PNG cutout before exporting.'
+      );
+    }
+  }
+
+  function handleOfferBadgeInput(val: string) {
+    setLocalOfferBadge(val);
+    onOfferBadgeChange?.(val);
+  }
+
+  function handleCutoutFileUpload(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (!dataUrl) return;
+      const img = new Image();
+      img.onload = () => {
+        const maxSide = 960;
+        const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+        const c = document.createElement('canvas');
+        c.width = Math.max(1, Math.round(img.width * scale));
+        c.height = Math.max(1, Math.round(img.height * scale));
+        const cctx = c.getContext('2d');
+        if (cctx) {
+          cctx.drawImage(img, 0, 0, c.width, c.height);
+          setRawSubjectUrl(c.toDataURL('image/png'));
+        } else {
+          setRawSubjectUrl(dataUrl);
+        }
+        onNotify?.(
+          'success',
+          'Subject Cutout Loaded',
+          autoRemoveBg
+            ? 'Automatic background removal applied so your subject blends seamlessly.'
+            : 'Uploaded subject photo placed on your poster.'
+        );
+      };
+      img.src = dataUrl;
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  }
+
+  async function handleGeneratePresenterCutout() {
+    if (generatingPresenter) return;
+    setGeneratingPresenter(true);
+    const roleCfg = PRESENTER_ROLES.find((r) => r.id === presenterRole) || PRESENTER_ROLES[0];
+    const freshSeed = Date.now() + Math.floor(Math.random() * 1000000);
+
+    try {
+      const cutoutSrc = await apiService.generatePosterImage({
+        topic: `${roleCfg.label} ${business.category}`,
+        customPrompt: `${roleCfg.prompt} for ${business.name}, shot #${freshSeed % 10000}`,
+        variationSeed: freshSeed,
+        businessName: business.name,
+        category: business.category,
+        tone: 'Exciting',
+        aspectRatio: '1:1',
+      });
+      setRawSubjectUrl(cutoutSrc);
+      pushRecentArtwork(cutoutSrc, roleCfg.label);
+      onNotify?.(
+        'success',
+        'Studio Presenter Cutout Ready',
+        autoRemoveBg
+          ? 'Generated studio-lit presenter with automatic background removal.'
+          : 'Generated studio presenter visual on your poster.'
+      );
+    } catch (err) {
+      onNotify?.(
+        'error',
+        'Presenter generation issue',
+        err instanceof Error ? err.message : 'Unable to generate studio presenter right now.'
+      );
+    } finally {
+      setGeneratingPresenter(false);
+    }
   }
 
   function handleSelectRatio(ratio: CreativeFormatRatio) {
@@ -1000,7 +1282,265 @@ export function BrandOverlayCanvas({
           </div>
         </div>
 
-        {/* Direct Custom AI Image Prompt, Unlimited Regeneration & 4-Artwork Gallery */}
+        {/* 1. Commercial Agency Graphic Poster Templates (Pro Ad Posters) */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <label className="block text-xs font-bold text-slate-900">
+              Commercial Graphic Poster Templates
+            </label>
+            <button
+              type="button"
+              onClick={() => setShowClassicLayouts((prev) => !prev)}
+              className="text-[11px] font-semibold text-blue-700 hover:underline"
+            >
+              {showClassicLayouts ? 'Hide Classic Overlays' : 'Classic Photo Overlays'}
+            </button>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            {AGENCY_TEMPLATE_OPTIONS.map((tpl) => {
+              const active = layout === tpl.id;
+              return (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  onClick={() => setLayout(tpl.id)}
+                  className={`rounded-lg border p-2.5 text-left transition-all ${
+                    active
+                      ? 'border-blue-700 bg-blue-50 text-blue-950 ring-1 ring-blue-700/20'
+                      : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
+                  }`}
+                >
+                  <div className="text-[11px] font-bold text-blue-700">{tpl.code}</div>
+                  <div className="text-xs font-bold leading-snug truncate">{tpl.label}</div>
+                  <div className="mt-0.5 text-[10px] text-slate-500 truncate">{tpl.subtitle}</div>
+                </button>
+              );
+            })}
+          </div>
+
+          {showClassicLayouts && (
+            <div className="pt-1.5 grid grid-cols-2 gap-1.5 max-h-36 overflow-y-auto pr-0.5">
+              {CLASSIC_OVERLAY_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setLayout(opt.id)}
+                  className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold text-left truncate transition-colors ${
+                    layout === opt.id
+                      ? 'border-blue-700 bg-blue-50 text-blue-800'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* 2. Color Theme Presets & Editable Offer Badge */}
+        <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-3">
+          <div className="space-y-1.5">
+            <label className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-900">
+              <Palette className="h-3.5 w-3.5 text-blue-700" />
+              Color Theme Presets
+            </label>
+            <div className="grid grid-cols-2 gap-1.5">
+              {AGENCY_THEME_PRESETS.map((preset) => {
+                const active = agencyThemeId === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => applyThemePreset(preset.id)}
+                    className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold text-left transition-colors ${
+                      active
+                        ? 'border-blue-700 bg-white text-slate-950 ring-1 ring-blue-700/20'
+                        : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
+                    }`}
+                  >
+                    <span className="flex items-center -space-x-1 shrink-0">
+                      <span
+                        className="h-3.5 w-3.5 rounded-full border border-white shadow-xs"
+                        style={{ backgroundColor: preset.swatchTop }}
+                      />
+                      <span
+                        className="h-3.5 w-3.5 rounded-full border border-white shadow-xs"
+                        style={{ backgroundColor: preset.swatchAccent }}
+                      />
+                    </span>
+                    <span className="truncate">{preset.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-1.5 border-t border-slate-200/80 pt-2.5">
+            <label
+              htmlFor="studio-offer-badge"
+              className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-900"
+            >
+              <Tag className="h-3.5 w-3.5 text-blue-700" />
+              Offer Badge Text ({isAgencyTemplate ? 'Ribbon / 3D Sphere' : 'Starburst'})
+            </label>
+            <div className="flex items-center gap-1.5">
+              <input
+                id="studio-offer-badge"
+                type="text"
+                maxLength={24}
+                value={localOfferBadge}
+                onChange={(e) => handleOfferBadgeInput(e.target.value)}
+                placeholder="e.g. ADMISSIONS OPEN, 50% OFF, FREE DEMO"
+                className="flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-900 focus:border-blue-600 focus:outline-none"
+              />
+              {localOfferBadge && (
+                <button
+                  type="button"
+                  onClick={() => handleOfferBadgeInput('')}
+                  className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-500 hover:text-slate-800"
+                  title="Clear badge"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {AGENCY_OFFER_PRESETS.map((chip) => (
+                <button
+                  key={chip}
+                  type="button"
+                  onClick={() => handleOfferBadgeInput(chip)}
+                  className={`rounded-md border px-2 py-0.5 text-[10px] font-bold transition-colors ${
+                    localOfferBadge.toUpperCase() === chip
+                      ? 'border-amber-500 bg-amber-100 text-amber-950'
+                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  {chip}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* 3. Cutout Subject / Presenter Integration (Upload + Auto BG Removal + AI) */}
+        <div className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-900">
+              <UserCheck className="h-3.5 w-3.5 text-blue-700" />
+              Cutout Subject / Presenter
+            </span>
+            <button
+              type="button"
+              onClick={() => setAutoRemoveBg((prev) => !prev)}
+              className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                autoRemoveBg
+                  ? 'border-emerald-600 bg-emerald-50 text-emerald-800'
+                  : 'border-slate-300 bg-slate-50 text-slate-600'
+              }`}
+              title="Automatically strip white or solid studio backgrounds"
+            >
+              <Eraser className="h-3 w-3" />
+              {autoRemoveBg ? 'Auto Remove BG: ON' : 'Auto Remove BG: OFF'}
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <label className="cursor-pointer inline-flex items-center justify-center gap-1.5 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 hover:border-blue-600 hover:bg-blue-50/40 transition-colors whitespace-nowrap shrink-0">
+              <Upload className="h-3.5 w-3.5 text-slate-600" />
+              {rawSubjectUrl ? 'Replace Upload PNG/Photo' : 'Upload Subject PNG/Photo'}
+              <input
+                type="file"
+                accept="image/*"
+                onChange={handleCutoutFileUpload}
+                className="hidden"
+              />
+            </label>
+
+            <div className="flex items-center gap-1.5">
+              <select
+                value={presenterRole}
+                onChange={(e) =>
+                  setPresenterRole(e.target.value as (typeof PRESENTER_ROLES)[number]['id'])
+                }
+                aria-label="Studio presenter role"
+                className="flex-1 rounded-lg border border-slate-300 bg-white px-2 py-2 text-[11px] font-semibold text-slate-800"
+              >
+                {PRESENTER_ROLES.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.label}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => void handleGeneratePresenterCutout()}
+                disabled={generatingPresenter}
+                className="inline-flex items-center justify-center gap-1 rounded-lg bg-slate-900 px-2.5 py-2 text-[11px] font-semibold text-white hover:bg-slate-800 disabled:opacity-60 whitespace-nowrap shrink-0"
+                title="Generate studio presenter visual"
+              >
+                {generatingPresenter ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="h-3.5 w-3.5" />
+                )}
+                AI Presenter
+              </button>
+            </div>
+          </div>
+
+          {rawSubjectUrl && (
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 p-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div
+                  className="h-11 w-11 rounded-md border border-slate-200 overflow-hidden shrink-0 flex items-center justify-center"
+                  style={{
+                    backgroundImage:
+                      'linear-gradient(45deg, #e2e8f0 25%, transparent 25%), linear-gradient(-45deg, #e2e8f0 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #e2e8f0 75%), linear-gradient(-45deg, transparent 75%, #e2e8f0 75%)',
+                    backgroundSize: '12px 12px',
+                    backgroundPosition: '0 0, 0 6px, 6px -6px, -6px 0',
+                    backgroundColor: '#ffffff',
+                  }}
+                >
+                  {processingCutout ? (
+                    <Loader2 className="h-4 w-4 animate-spin text-blue-700" />
+                  ) : (
+                    <img
+                      src={processedSubjectUrl || rawSubjectUrl}
+                      alt="Cutout subject preview"
+                      crossOrigin="anonymous"
+                      referrerPolicy="no-referrer"
+                      className="h-full w-full object-contain"
+                    />
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[11px] font-bold text-slate-900 truncate">
+                    {processingCutout ? 'Removing solid background...' : 'Active Poster Subject'}
+                  </p>
+                  <p className="text-[10px] text-slate-500 truncate">
+                    {autoRemoveBg
+                      ? 'Transparent cutout blended onto curves'
+                      : 'Original framed subject photo'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setRawSubjectUrl('');
+                  setProcessedSubjectUrl('');
+                }}
+                className="rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-600 hover:text-red-700 shrink-0"
+              >
+                Clear
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* 4. Direct Custom AI Image Prompt, Unlimited Regeneration & 4-Artwork Gallery */}
         <div className="rounded-xl border border-blue-200/80 bg-blue-50/40 p-3.5 space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <label
@@ -1008,7 +1548,7 @@ export function BrandOverlayCanvas({
               className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-900"
             >
               <Wand2 className="h-3.5 w-3.5 text-blue-700" />
-              🎨 Custom AI Image Prompt
+              Custom AI Scene / Backdrop Prompt
             </label>
             <span className="text-[11px] font-medium text-slate-500">
               Unique seed every click
@@ -1040,7 +1580,7 @@ export function BrandOverlayCanvas({
               ) : (
                 <Sparkles className="h-3.5 w-3.5" />
               )}
-              {generatingAiImage ? 'Generating AI Art...' : '✨ Generate New AI Image'}
+              {generatingAiImage ? 'Generating AI Art...' : 'Generate New AI Image'}
             </button>
 
             <button
@@ -1050,7 +1590,7 @@ export function BrandOverlayCanvas({
               className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-950 hover:bg-amber-100 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0"
             >
               <Dices className="h-3.5 w-3.5 text-amber-700" />
-              🎲 Surprise Me (New Style + Image)
+              Surprise Me (New Template + Art)
             </button>
           </div>
 
@@ -1097,28 +1637,6 @@ export function BrandOverlayCanvas({
               </div>
             </div>
           )}
-        </div>
-
-        <div>
-          <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-            Overlay Layout Style (Auto-Varied on Generate)
-          </label>
-          <div className="grid grid-cols-2 gap-1.5 max-h-44 overflow-y-auto pr-0.5">
-            {OVERLAY_LAYOUT_OPTIONS.map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setLayout(opt.id)}
-                className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold text-left truncate transition-colors ${
-                  layout === opt.id
-                    ? 'border-blue-700 bg-blue-50 text-blue-800'
-                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
         </div>
 
         <div className="grid grid-cols-2 gap-2.5">

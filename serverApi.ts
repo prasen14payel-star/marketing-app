@@ -455,6 +455,62 @@ Composition & Unique Art Direction (Variation #${variationSeed}): ${chosenFramin
     }
   });
 
+  // 2a. Clean Keyword-Matched Studio Photography Fallback (loremflickr + lock seed -> CORS-safe Data URL)
+  app.post('/api/media/studio-photo', async (req: Request, res: Response) => {
+    try {
+      const keywordsRaw = safeStr(req.body?.keywords, 120) || 'student,laptop,studio';
+      const width = Math.min(1280, Math.max(400, Number(req.body?.width) || 1080));
+      const height = Math.min(1920, Math.max(400, Number(req.body?.height) || 1080));
+      const lockSeed = Math.abs(Math.floor(Number(req.body?.lockSeed) || Date.now())) % 1000000;
+
+      const cleanTags = keywordsRaw
+        .toLowerCase()
+        .replace(/[^a-z0-9,\s-]/g, ' ')
+        .split(/[\s,]+/)
+        .map((t) => t.trim())
+        .filter((t) => t.length >= 2)
+        .slice(0, 3)
+        .join(',') || 'business,studio,portrait';
+
+      const targetUrl = `https://loremflickr.com/${width}/${height}/${cleanTags}?lock=${lockSeed}`;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 14000);
+
+      try {
+        const imgResp = await fetch(targetUrl, {
+          redirect: 'follow',
+          signal: controller.signal,
+          headers: {
+            Accept: 'image/*',
+            'User-Agent': 'Mozilla/5.0 (compatible; StudioArtFetcher/1.0)',
+          },
+        });
+        if (!imgResp.ok) {
+          res.status(502).json({ error: `Studio photo provider returned ${imgResp.status}` });
+          return;
+        }
+        const contentType = imgResp.headers.get('content-type') || 'image/jpeg';
+        if (!contentType.startsWith('image/')) {
+          res.status(502).json({ error: 'Invalid non-image response from studio photo provider' });
+          return;
+        }
+        const arrayBuf = await imgResp.arrayBuffer();
+        const b64 = Buffer.from(arrayBuf).toString('base64');
+        res.json({
+          imageUrl: `data:${contentType.split(';')[0]};base64,${b64}`,
+          source: 'loremflickr',
+          tags: cleanTags,
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+    } catch (err) {
+      res.status(502).json({
+        error: getErrorMessage(err),
+      });
+    }
+  });
+
   // 2b. Multi-Scene Photorealistic Commercial Ad Generator (4 Scenes)
   app.post('/api/ai/video-scenes', async (req: Request, res: Response) => {
     try {

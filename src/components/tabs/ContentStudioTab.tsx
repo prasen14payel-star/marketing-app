@@ -925,6 +925,9 @@ export function ContentStudioTab({
           }
           onImageBackdropChange={setPosterImageUrl}
           onCustomPromptChange={setCustomPrompt}
+          onOfferBadgeChange={(badge) =>
+            setEnhancements((prev) => ({ ...prev, offerBadge: badge }))
+          }
           onNotify={onNotify}
           onExportForSocial={(dataUrl) => {
             const text = activeCaption ? formatFullCaption(activeCaption) : topic;

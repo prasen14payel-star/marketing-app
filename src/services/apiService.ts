@@ -70,6 +70,50 @@ function shouldFallback(err: unknown): boolean {
   return err instanceof EndpointBypassedError;
 }
 
+function extractStudioKeywords(promptText: string, category: string): string {
+  const raw = `${promptText} ${category}`.toLowerCase();
+  const mapped: string[] = [];
+
+  if (/presenter|speaker|host|point|person|model|executive|entrepreneur/.test(raw)) {
+    mapped.push('portrait', 'business');
+  }
+  if (/student|classroom|education|academy|coaching|institute|college|school|admission/.test(raw)) {
+    mapped.push('student', 'education');
+  }
+  if (/computer|coding|software|tech|laptop|digital|ai|cyber|কম্পিউটার/.test(raw)) {
+    mapped.push('computer', 'laptop');
+  }
+  if (/teacher|mentor|trainer|instructor|শিক্ষক/.test(raw)) {
+    mapped.push('teacher', 'classroom');
+  }
+  if (/shop|retail|store|fashion|saree|sale|discount|offer|shopper|দোকান/.test(raw)) {
+    mapped.push('shopping', 'retail');
+  }
+  if (/clinic|health|doctor|medical|dental|care/.test(raw)) {
+    mapped.push('clinic', 'doctor');
+  }
+  if (/finance|stock|trading|invest|bank|office|শেয়ার/.test(raw)) {
+    mapped.push('finance', 'office');
+  }
+  if (/food|cafe|restaurant|coffee|tea|chai/.test(raw)) {
+    mapped.push('cafe', 'food');
+  }
+  if (/festive|puja|diwali|celebration|festival|পূজা|উৎসব/.test(raw)) {
+    mapped.push('festival', 'celebration');
+  }
+
+  if (mapped.length === 0) {
+    const asciiWords = raw
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length >= 4 && !['with', 'this', 'that', 'from', 'high', 'shot', 'unique', 'clean', 'modern', 'banner', 'poster', 'commercial', 'image', 'studio'].includes(w));
+    mapped.push(...asciiWords.slice(0, 3));
+  }
+
+  const deduped = Array.from(new Set(mapped)).slice(0, 3);
+  return deduped.length > 0 ? deduped.join(',') : 'business,studio,portrait';
+}
+
 export const apiService = {
   async generateCaptions(params: {
     topic: string;
@@ -114,7 +158,7 @@ export const apiService = {
       params.variationSeed || Date.now() + Math.floor(Math.random() * 1000000);
     const enrichedParams = { ...params, variationSeed: uniqueSeed };
 
-    // 1. Try Gemini Server Endpoint -> Client Fallback
+    // 1. Try Gemini Image API (imagen-3.0-generate-002 / gemini-2.0-flash-exp-image-generation / flash-image)
     try {
       const data = await postJson<{ imageUrl?: string }>('/api/ai/image', enrichedParams, 25000);
       if (data?.imageUrl) {
@@ -126,31 +170,46 @@ export const apiService = {
           const clientImg = await clientGeminiFallback.generatePosterImage(enrichedParams);
           if (clientImg) return clientImg;
         } catch {
-          // Fall through cleanly to Pollinations live prompt-matched AI engine
+          // Fall through cleanly to clean keyword-matched studio photography
         }
       }
     }
 
-    // 2. Live Prompt-Matched Pollinations AI Fallback (loaded with crossOrigin="anonymous")
+    // 2. Clean Keyword-Matched Studio Photography (loremflickr with unique lock seed — zero rate limits)
     const width = 1080;
     const height = params.aspectRatio === '9:16' ? 1920 : 1080;
-    const rawPrompt = [
-      params.customPrompt?.trim() || params.topic.trim(),
-      `commercial advertising poster background for ${params.category}`,
-      `${params.tone} lighting, ultra sharp, clean composition, no text, no watermark`,
-    ]
-      .filter(Boolean)
-      .join(', ');
+    const keywords = extractStudioKeywords(
+      `${params.customPrompt || ''} ${params.topic || ''}`,
+      params.category
+    );
 
-    const pollinationsUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(
-      rawPrompt
-    )}?width=${width}&height=${height}&seed=${uniqueSeed}&nologo=true`;
+    try {
+      const proxyRes = await postJson<{ imageUrl?: string }>(
+        '/api/media/studio-photo',
+        {
+          keywords,
+          width,
+          height,
+          lockSeed: uniqueSeed,
+        },
+        16000
+      );
+      if (proxyRes?.imageUrl) {
+        return proxyRes.imageUrl;
+      }
+    } catch {
+      // Try direct CORS browser image load next
+    }
+
+    const loremFlickrUrl = `https://loremflickr.com/${width}/${height}/${keywords}?lock=${
+      Math.abs(uniqueSeed) % 1000000
+    }`;
 
     if (typeof window !== 'undefined' && typeof Image !== 'undefined') {
       const loadedDataUrl = await new Promise<string | null>((resolve) => {
         const img = new Image();
         img.crossOrigin = 'anonymous';
-        const timer = window.setTimeout(() => resolve(null), 18000);
+        const timer = window.setTimeout(() => resolve(null), 12000);
 
         img.onload = () => {
           window.clearTimeout(timer);
@@ -161,19 +220,21 @@ export const apiService = {
             const cctx = c.getContext('2d');
             if (cctx) {
               cctx.drawImage(img, 0, 0);
-              resolve(c.toDataURL('image/png', 0.94));
+              resolve(c.toDataURL('image/jpeg', 0.92));
               return;
             }
           } catch {
-            // If browser canvas conversion is blocked, still return the verified CORS URL
+            // Canvas conversion blocked -> return null so we don't taint HD PNG export
+            resolve(null);
+            return;
           }
-          resolve(pollinationsUrl);
+          resolve(loremFlickrUrl);
         };
         img.onerror = () => {
           window.clearTimeout(timer);
           resolve(null);
         };
-        img.src = pollinationsUrl;
+        img.src = loremFlickrUrl;
       });
 
       if (loadedDataUrl) {
@@ -181,7 +242,7 @@ export const apiService = {
       }
     }
 
-    // 3. Last-resort dynamic procedural prompt artwork (never returns stuck classroom default)
+    // 3. Last-resort dynamic procedural studio backdrop (never returns stuck defaults)
     const { generateDynamicPromptBackdrop } = await import('./dynamicBackdropGenerator');
     return generateDynamicPromptBackdrop({
       topic: params.topic,

@@ -50,6 +50,18 @@ export interface CommercialSceneSlide {
   sourceType?: 'ai' | 'studio-photo';
 }
 
+export type AgencyTemplateId =
+  | 'agency-dual-curve'
+  | 'agency-circular-badge'
+  | 'agency-chalkboard-split'
+  | 'agency-geometric-neon';
+
+export type AgencyThemeId =
+  | 'royal-purple-gold'
+  | 'crimson-sunburst'
+  | 'navy-chalkboard'
+  | 'emerald-gold';
+
 export type TypographyPairing =
   | 'modern-jakarta'
   | 'editorial-serif'
@@ -72,6 +84,7 @@ export interface CreativeEnhancements {
   musicMood: VideoMusicMood;
   videoDurationSeconds?: number;
   videoStyle?: VideoVisualStyle;
+  agencyTheme?: AgencyThemeId;
 }
 
 export type DashboardTab =
