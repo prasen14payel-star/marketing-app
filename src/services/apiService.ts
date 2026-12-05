@@ -429,7 +429,7 @@ export const apiService = {
       const safeLeads = filterUnseen(Array.isArray(data?.leads) ? data.leads : []);
       return {
         leads: safeLeads,
-        provider: data?.provider || 'OpenStreetMap + Google Search (gemini-2.5-flash)',
+        provider: data?.provider || 'OpenStreetMap + Google Search (gemini-3.5-flash-lite)',
       };
     } catch (err) {
       serverErr = err;
@@ -499,7 +499,7 @@ export const apiService = {
       const safeLeads = filterUnseen(Array.isArray(data?.leads) ? data.leads : []);
       return {
         leads: safeLeads,
-        provider: data?.provider || 'Facebook Live Search (gemini-2.5-flash)',
+        provider: data?.provider || 'Facebook Live Search (gemini-3.5-flash-lite)',
       };
     } catch (err) {
       throw new Error(formatFriendlyGeminiError(err));

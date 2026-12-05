@@ -9,8 +9,12 @@ import {
 } from './src/services/overpassService';
 
 // Shared server-side Gemini client initialized with required telemetry header
+function getServerGeminiApiKey(): string {
+  return (process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY || '').trim();
+}
+
 function getAiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = getServerGeminiApiKey();
   if (!apiKey) {
     throw new Error('GEMINI_API_KEY is not configured in server environment secrets.');
   }
@@ -130,6 +134,8 @@ function isRetryableGeminiError(err: unknown): boolean {
     raw.includes('too many requests') ||
     raw.includes('not_found') ||
     raw.includes('not found') ||
+    raw.includes('no longer available') ||
+    raw.includes('deprecated') ||
     raw.includes('unavailable') ||
     raw.includes('high demand') ||
     raw.includes('overloaded') ||
@@ -148,7 +154,13 @@ async function generateTextWithFallback(
   contents: string,
   config?: Record<string, unknown>
 ) {
-  const models = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'];
+  const models = [
+    'gemini-3.5-flash-lite',
+    'gemini-3-flash-preview',
+    'gemini-4-hydrogen',
+    'gemini-3.1-flash-lite',
+    'gemini-2.5-flash-lite',
+  ];
   let lastErr: unknown;
 
   for (const model of models) {
@@ -192,23 +204,50 @@ async function runFastTab3GeminiSearch(
     timeoutMs?: number;
   }
 ): Promise<{ items: Array<Record<string, unknown>>; model: string }> {
-  const model = 'gemini-2.5-flash';
-  const timeoutMs = params.timeoutMs ?? 8000;
-  const response = await Promise.race([
-    ai.models.generateContent({
-      model,
-      contents: params.prompt,
-      config: {
-        tools: [{ googleSearch: {} }],
-        systemInstruction: params.systemInstruction,
-      },
-    }),
-    new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error('Google Search timeout (8s)')), timeoutMs)
-    ),
-  ]);
-  const parsed = extractJsonArraySafe(response.text ?? '');
-  return { items: parsed ?? [], model };
+  const models = [
+    'gemini-3.5-flash-lite',
+    'gemini-3-flash-preview',
+    'gemini-4-hydrogen',
+    'gemini-2.5-flash-lite',
+  ];
+  const deadline = Date.now() + (params.timeoutMs ?? 8000);
+  let lastErr: unknown;
+
+  for (const model of models) {
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 300) {
+      throw lastErr ?? new Error('Google Search timeout (8s)');
+    }
+    try {
+      const response = await Promise.race([
+        ai.models.generateContent({
+          model,
+          contents: params.prompt,
+          config: {
+            tools: [{ googleSearch: {} }],
+            systemInstruction: params.systemInstruction,
+          },
+        }),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('Google Search timeout (8s)')), remainingMs)
+        ),
+      ]);
+      const parsed = extractJsonArraySafe(response.text ?? '');
+      if (parsed && parsed.length > 0) {
+        return { items: parsed, model };
+      }
+      if (parsed) {
+        return { items: parsed, model };
+      }
+    } catch (err) {
+      lastErr = err;
+      if (!isRetryableGeminiError(err)) {
+        throw err;
+      }
+    }
+  }
+
+  throw lastErr ?? new Error('Unable to fetch live results right now.');
 }
 
 export function mountApiRoutes(app: Express): void {
@@ -216,7 +255,7 @@ export function mountApiRoutes(app: Express): void {
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({
       ok: true,
-      geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+      geminiConfigured: Boolean(getServerGeminiApiKey()),
       overpassEnabled: true,
       timestamp: new Date().toISOString(),
     });
@@ -747,7 +786,7 @@ Return ONLY a raw JSON array: [{"name","category","address","phone"}].`;
         limit: 10,
       });
 
-      const hasGeminiKey = Boolean(process.env.GEMINI_API_KEY);
+      const hasGeminiKey = Boolean(getServerGeminiApiKey());
       const geminiPromise = hasGeminiKey
         ? runFastTab3GeminiSearch(getAiClient(), {
             prompt: searchPrompt,
@@ -766,7 +805,7 @@ Return ONLY a raw JSON array: [{"name","category","address","phone"}].`;
         osmSettled.status === 'fulfilled' ? osmSettled.value : [];
 
       let geminiLeads: OverpassDiscoveredLead[] = [];
-      let geminiModel = 'gemini-2.5-flash';
+      let geminiModel = 'gemini-3.5-flash-lite';
       let geminiErr: unknown = null;
 
       if (geminiSettled.status === 'fulfilled') {
