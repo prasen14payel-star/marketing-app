@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import type { BusinessProfile, LeadRecord } from '../../types';
 import { apiService } from '../../services/apiService';
-import { formatFriendlyGeminiError } from '../../services/clientGeminiFallback';
+import { formatFriendlyGeminiError } from '../../utils/errorFormatter';
 import { sanitizeFacebookQuery } from '../../services/facebookAudienceGenerator';
 import { normalizeIndianMobile, storageService } from '../../services/storageService';
 import { MapPinPickerModal, type PickedCoordinates } from '../MapPinPickerModal';
@@ -86,6 +86,7 @@ export function LeadFinderTab({
   const [mapPickerOpen, setMapPickerOpen] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState<string>('Coaching Center & Tuition');
   const [customCategory, setCustomCategory] = useState('');
+  const [searchKeyword, setSearchKeyword] = useState('');
   const [searching, setSearching] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [providerUsed, setProviderUsed] = useState<string | null>(null);
@@ -178,6 +179,7 @@ export function LeadFinderTab({
       const data = await apiService.discoverLeads({
         location: location.trim(),
         category: activeCategory,
+        keyword: searchKeyword.trim(),
         coords: pickedCoords,
         excludeNames,
         excludePhones,
@@ -256,17 +258,17 @@ export function LeadFinderTab({
   }
 
   function handleSaveToCrm() {
-    const chosen = results.filter((r) => selectedIds.has(r.id) && r.phone.length >= 10);
+    const chosen = results.filter((r) => selectedIds.has(r.id));
     if (chosen.length === 0) {
-      onNotify('error', 'No valid leads selected', 'Select at least one lead with a 10-digit phone.');
+      onNotify('error', 'No leads selected', 'Select at least one business listing to save.');
       return;
     }
     const now = new Date().toISOString();
-    const records: LeadRecord[] = chosen.map((c) => ({
-      id: `lead_loc_${Date.now()}_${c.phone}`,
+    const records: LeadRecord[] = chosen.map((c, idx) => ({
+      id: `lead_loc_${Date.now()}_${c.phone || idx}`,
       businessId: business.id,
       name: c.name,
-      phone: c.phone.slice(-10),
+      phone: c.phone ? c.phone.slice(-10) : '',
       category: c.category,
       address: c.address,
       source: 'Location Finder',
@@ -543,7 +545,7 @@ export function LeadFinderTab({
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-end">
-          <div className="lg:col-span-6">
+          <div className="lg:col-span-7">
             <label className="block text-xs font-semibold text-slate-700 mb-1">
               Target Location / Area / Crossing / PIN Code
             </label>
@@ -572,7 +574,7 @@ export function LeadFinderTab({
             </div>
           </div>
 
-          <div className="lg:col-span-4">
+          <div className="lg:col-span-5">
             <label
               htmlFor="lead-finder-category"
               className="block text-xs font-semibold text-slate-700 mb-1"
@@ -592,12 +594,31 @@ export function LeadFinderTab({
               ))}
             </select>
           </div>
+        </div>
 
-          <div className="lg:col-span-2">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-end">
+          <div className="lg:col-span-9">
+            <label
+              htmlFor="lead-finder-keyword"
+              className="block text-xs font-semibold text-slate-700 mb-1"
+            >
+              🔍 Business / Page / Person Name or Keyword (Optional)
+            </label>
+            <input
+              id="lead-finder-keyword"
+              type="text"
+              value={searchKeyword}
+              onChange={(e) => setSearchKeyword(e.target.value)}
+              placeholder='Type a specific shop, institute, person name or keyword (e.g. "Computer", "Coaching", "Academy", "Sharma")'
+              className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+            />
+          </div>
+
+          <div className="lg:col-span-3">
             <button
               type="submit"
               disabled={searching}
-              className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-60"
+              className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-60 whitespace-nowrap"
             >
               {searching ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -659,24 +680,18 @@ export function LeadFinderTab({
                 liveError.toLowerCase().includes('rate limit') ||
                 liveError.toLowerCase().includes('busy')
                   ? 'Live Search Free-Tier Quota Temporarily Busy'
-                  : liveError.toLowerCase().includes('not configured') ||
-                    liveError.toLowerCase().includes('api key')
-                  ? 'Live Lead Search Requires a Configured Gemini API Key'
                   : 'Live Lead Search Notice'}
               </h3>
               <p className="text-xs text-amber-900 break-words">{liveError}</p>
               <p className="text-xs text-amber-800">
-                Ensure <code className="font-mono font-semibold">GEMINI_API_KEY</code> (or{' '}
-                <code className="font-mono font-semibold">VITE_GEMINI_API_KEY</code> /{' '}
-                <code className="font-mono font-semibold">GOOGLE_PLACES_API_KEY</code>) is set in{' '}
-                <strong>Settings &rarr; Environment Variables / Secrets</strong>, or use direct live search below:
+                You can also open live Google Maps and Facebook directory results directly below:
               </p>
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2 pl-8">
             <a
               href={`https://www.google.com/maps/search/${encodeURIComponent(
-                `${activeCategory || 'Local Business'} ${location.trim()}`
+                `${searchKeyword.trim() || activeCategory || 'Local Business'} ${location.trim()}`
               )}`}
               target="_blank"
               rel="noreferrer"
@@ -689,7 +704,7 @@ export function LeadFinderTab({
             <a
               href={`https://www.facebook.com/search/pages/?q=${encodeURIComponent(
                 sanitizeFacebookQuery(
-                  `${activeCategory || 'Business'} ${location.split(',')[0] || location}`
+                  `${searchKeyword.trim() || activeCategory || 'Business'} ${location.split(',')[0] || location}`
                 )
               )}`}
               target="_blank"
@@ -772,11 +787,19 @@ export function LeadFinderTab({
                         <p className="text-[11px] text-slate-500">{lead.category}</p>
                       </td>
                       <td className="px-3 py-2.5 text-slate-600">{lead.address}</td>
-                      <td className="px-3 py-2.5 font-mono tabular-nums font-medium text-slate-900 whitespace-nowrap">
-                        {lead.phone ? `+91 ${lead.phone}` : 'Unlisted'}
+                      <td className="px-3 py-2.5 whitespace-nowrap">
+                        {lead.phone ? (
+                          <span className="font-mono tabular-nums font-medium text-slate-900">
+                            +91 {lead.phone}
+                          </span>
+                        ) : (
+                          <span className="text-[11px] font-medium text-slate-500">
+                            View Listing / Direct Search
+                          </span>
+                        )}
                       </td>
-                      <td className="px-3 py-2.5 text-right">
-                        {lead.phone && (
+                      <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                        {lead.phone ? (
                           <a
                             href={`https://wa.me/91${lead.phone}?text=${encodeURIComponent(
                               personalizeMessage(outreachMsg, lead)
@@ -787,6 +810,41 @@ export function LeadFinderTab({
                           >
                             WhatsApp
                           </a>
+                        ) : (
+                          <div className="inline-flex items-center justify-end gap-2">
+                            <a
+                              href={`https://www.google.com/maps/search/${encodeURIComponent(
+                                `${lead.name} ${lead.address || location}`
+                              )}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-[11px] font-semibold text-blue-700 hover:underline"
+                            >
+                              Maps
+                            </a>
+                            <a
+                              href={`https://www.google.com/search?q=${encodeURIComponent(
+                                `${lead.name} ${location} Justdial phone`
+                              )}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-[11px] font-semibold text-amber-700 hover:underline"
+                            >
+                              Justdial
+                            </a>
+                            <a
+                              href={`https://www.facebook.com/search/pages/?q=${encodeURIComponent(
+                                sanitizeFacebookQuery(
+                                  `${lead.name} ${location.split(',')[0] || location}`
+                                )
+                              )}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-[11px] font-semibold text-indigo-700 hover:underline"
+                            >
+                              FB
+                            </a>
+                          </div>
                         )}
                       </td>
                     </tr>

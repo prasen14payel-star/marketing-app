@@ -2,6 +2,11 @@ import type { Express, Request, Response } from 'express';
 import { GoogleGenAI, Type } from '@google/genai';
 import type { CommercialSceneSlide, RealisticAdCastTheme } from './src/types';
 import { buildCommercialSceneSpecs } from './src/services/commercialScenes';
+import {
+  isVerifiedRealIndianMobile,
+  queryOverpassLocalBusinesses,
+  type OverpassDiscoveredLead,
+} from './src/services/overpassService';
 
 // Shared server-side Gemini client initialized with required telemetry header
 function getAiClient(): GoogleGenAI {
@@ -92,11 +97,11 @@ function formatFriendlyError(err: unknown): string {
   }
 
   if (lower.includes('gemini_api_key') && lower.includes('not configured')) {
-    return 'Gemini API Key is not configured. Please add GEMINI_API_KEY (or VITE_GEMINI_API_KEY) in Settings / Environment Variables.';
+    return 'Server AI search is currently unavailable. Please check your API key in Settings > Secrets.';
   }
 
   if (lower.includes('api_key_invalid') || lower.includes('api key not valid') || status === 403) {
-    return 'The configured Gemini API Key appears invalid or lacks permission. Please verify it in Settings → Secrets / Environment Variables.';
+    return 'Your API key appears invalid or lacks permission. Please verify it in the Settings > Secrets panel.';
   }
 
   if (lower.includes('timeout')) {
@@ -138,20 +143,12 @@ function safeStr(val: unknown, maxLen = 4000): string {
   return val.trim().slice(0, maxLen);
 }
 
-const TAB3_FREE_TIER_MODELS = [
-  'gemini-2.0-flash',
-  'gemini-2.5-flash-lite',
-  'gemini-2.5-flash',
-  'gemini-4-hydrogen',
-  'gemini-3.1-flash-lite',
-] as const;
-
 async function generateTextWithFallback(
   ai: GoogleGenAI,
   contents: string,
   config?: Record<string, unknown>
 ) {
-  const models = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+  const models = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'];
   let lastErr: unknown;
 
   for (const model of models) {
@@ -187,67 +184,31 @@ function extractJsonArraySafe(rawText: string): Array<Record<string, unknown>> |
   }
 }
 
-async function generateTab3WithFreeTierFallback(
+async function runFastTab3GeminiSearch(
   ai: GoogleGenAI,
   params: {
-    searchPrompt: string;
-    plainPrompt: string;
-    searchSystemInstruction: string;
-    plainSystemInstruction: string;
+    prompt: string;
+    systemInstruction: string;
+    timeoutMs?: number;
   }
-): Promise<{ items: Array<Record<string, unknown>>; model: string; usedGrounding: boolean }> {
-  let lastErr: unknown;
-
-  // Stage 1: Try high-quota free-tier models in requested order with Google Search Grounding
-  for (const model of TAB3_FREE_TIER_MODELS) {
-    try {
-      const response = await ai.models.generateContent({
-        model,
-        contents: params.searchPrompt,
-        config: {
-          tools: [{ googleSearch: {} }],
-          systemInstruction: params.searchSystemInstruction,
-        },
-      });
-      const parsed = extractJsonArraySafe(response.text ?? '');
-      if (parsed && parsed.length > 0) {
-        return { items: parsed, model, usedGrounding: true };
-      }
-    } catch (err) {
-      lastErr = err;
-      if (!isRetryableGeminiError(err)) {
-        const raw = extractRawErrorText(err).toLowerCase();
-        if (!raw.includes('tool') && !raw.includes('search') && getErrorStatus(err) !== 400) {
-          throw err;
-        }
-      }
-    }
-  }
-
-  // Stage 2: Google Search grounding quota temporarily exhausted — plain-text grounded prompt starting on gemini-2.0-flash
-  for (const model of TAB3_FREE_TIER_MODELS) {
-    try {
-      const response = await ai.models.generateContent({
-        model,
-        contents: params.plainPrompt,
-        config: {
-          systemInstruction: params.plainSystemInstruction,
-          responseMimeType: 'application/json',
-        },
-      });
-      const parsed = extractJsonArraySafe(response.text ?? '');
-      if (parsed) {
-        return { items: parsed, model, usedGrounding: false };
-      }
-    } catch (err) {
-      lastErr = err;
-      if (!isRetryableGeminiError(err)) {
-        throw err;
-      }
-    }
-  }
-
-  throw lastErr ?? new Error('Unable to fetch live results right now.');
+): Promise<{ items: Array<Record<string, unknown>>; model: string }> {
+  const model = 'gemini-2.5-flash';
+  const timeoutMs = params.timeoutMs ?? 8000;
+  const response = await Promise.race([
+    ai.models.generateContent({
+      model,
+      contents: params.prompt,
+      config: {
+        tools: [{ googleSearch: {} }],
+        systemInstruction: params.systemInstruction,
+      },
+    }),
+    new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error('Google Search timeout (8s)')), timeoutMs)
+    ),
+  ]);
+  const parsed = extractJsonArraySafe(response.text ?? '');
+  return { items: parsed ?? [], model };
 }
 
 export function mountApiRoutes(app: Express): void {
@@ -256,7 +217,7 @@ export function mountApiRoutes(app: Express): void {
     res.json({
       ok: true,
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
-      placesConfigured: Boolean(process.env.GOOGLE_PLACES_API_KEY),
+      overpassEnabled: true,
       timestamp: new Date().toISOString(),
     });
   });
@@ -376,9 +337,8 @@ Mood & Tone: ${tone}.
 Composition & Unique Art Direction (Variation #${variationSeed}): ${chosenFraming}. Leave clean breathing space for headline and branding overlays. Zero garbled text, zero random letters, zero watermarks, ultra-sharp commercial quality.`;
 
       const geminiImageModels = [
-        'gemini-2.5-flash-image',
-        'gemini-2.0-flash-exp-image-generation',
         'gemini-3.1-flash-lite-image',
+        'gemini-2.5-flash-image',
         'gemini-nano-banana-2.1',
       ];
 
@@ -721,11 +681,12 @@ If the customer asks for a specific fee, timing, or policy NOT present in the Kn
     }
   });
 
-  // 5. Location-Based Lead Finder (Google Places API if key set, else Gemini 2.5 Flash + Google Search grounding)
+  // 5. Ultra-Fast Location-Based Lead Finder (Parallel OpenStreetMap Overpass + Gemini 2.5 Flash Google Search)
   app.post('/api/leads/discover', async (req: Request, res: Response) => {
     try {
       const location = safeStr(req.body?.location, 150);
       const category = safeStr(req.body?.category, 150);
+      const keyword = safeStr(req.body?.keyword, 120);
       const rawCoords = req.body?.coords as { lat?: unknown; lng?: unknown } | undefined;
       const hasCoords =
         rawCoords &&
@@ -733,161 +694,104 @@ If the customer asks for a specific fee, timing, or policy NOT present in the Kn
         typeof rawCoords.lng === 'number' &&
         Number.isFinite(rawCoords.lat) &&
         Number.isFinite(rawCoords.lng);
-      const coordClause = hasCoords
-        ? ` (exact GPS pin: ${Number(rawCoords!.lat).toFixed(5)}, ${Number(rawCoords!.lng).toFixed(5)})`
+      const coords = hasCoords
+        ? { lat: Number(rawCoords!.lat), lng: Number(rawCoords!.lng) }
+        : null;
+      const coordClause = coords
+        ? ` (GPS: ${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)})`
         : '';
+
       const rawExcludeNames = Array.isArray(req.body?.excludeNames) ? req.body.excludeNames : [];
       const rawExcludePhones = Array.isArray(req.body?.excludePhones) ? req.body.excludePhones : [];
 
-      const excludeNames = rawExcludeNames
+      const excludeNames: string[] = rawExcludeNames
         .filter((x: unknown): x is string => typeof x === 'string' && x.trim().length > 0)
         .map((x: string) => x.trim())
         .slice(-80);
-      const excludeNameSet = new Set(
+      const excludeNameSet = new Set<string>(
         excludeNames.map((n: string) => n.toLowerCase().replace(/[^a-z0-9]/g, ''))
       );
-      const excludePhoneSet = new Set(
-        rawExcludePhones
-          .filter((x: unknown): x is string => typeof x === 'string')
-          .map((x: string) => x.replace(/\D/g, '').slice(-10))
-          .filter((p: string) => p.length === 10)
-      );
+      const excludePhonesList: string[] = rawExcludePhones
+        .filter((x: unknown): x is string => typeof x === 'string')
+        .map((x: string) => x.replace(/\D/g, '').slice(-10))
+        .filter((p: string) => p.length === 10);
+      const excludePhoneSet = new Set<string>(excludePhonesList);
 
       if (!location || !category) {
         res.status(400).json({ error: 'Both location and business/audience category are required.' });
         return;
       }
 
-      const placesKey = process.env.GOOGLE_PLACES_API_KEY;
-      if (placesKey) {
-        try {
-          const textQuery = `${category} in ${location}`;
-          const placesBody: Record<string, unknown> = { textQuery, maxResultCount: 15 };
-          if (hasCoords) {
-            placesBody.locationBias = {
-              circle: {
-                center: { latitude: Number(rawCoords!.lat), longitude: Number(rawCoords!.lng) },
-                radius: 5000.0,
-              },
-            };
-          }
-          const placesRes = await fetch('https://places.googleapis.com/v1/places:searchText', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'X-Goog-Api-Key': placesKey,
-              'X-Goog-FieldMask':
-                'places.displayName,places.formattedAddress,places.nationalPhoneNumber,places.internationalPhoneNumber,places.primaryTypeDisplayName',
-            },
-            body: JSON.stringify(placesBody),
-          });
-
-          if (placesRes.ok) {
-            const placesData = (await placesRes.json()) as {
-              places?: Array<{
-                displayName?: { text?: string };
-                formattedAddress?: string;
-                nationalPhoneNumber?: string;
-                internationalPhoneNumber?: string;
-                primaryTypeDisplayName?: { text?: string };
-              }>;
-            };
-            const leads = (placesData.places ?? [])
-              .map((p, idx) => ({
-                id: `places_${Date.now()}_${idx}`,
-                name: p.displayName?.text ?? `${category} Listing`,
-                category: p.primaryTypeDisplayName?.text ?? category,
-                address: p.formattedAddress ?? location,
-                phone: (p.nationalPhoneNumber || p.internationalPhoneNumber || '')
-                  .replace(/\D/g, '')
-                  .slice(-10),
-                sourceMode: 'Google Places API',
-              }))
-              .filter((l) => {
-                const nk = l.name.toLowerCase().replace(/[^a-z0-9]/g, '');
-                if (nk && excludeNameSet.has(nk)) return false;
-                if (l.phone.length === 10 && excludePhoneSet.has(l.phone)) return false;
-                return true;
-              })
-              .slice(0, 12);
-
-            if (leads.length > 0) {
-              res.json({ leads, provider: 'Google Places API' });
-              return;
-            }
-          }
-        } catch {
-          // Fall through cleanly to Gemini Google Search discovery
-        }
-      }
-
-      const ai = getAiClient();
       const exclusionClause =
         excludeNames.length > 0
-          ? `\nCRITICAL EXCLUSION LIST — DO NOT include any of these already-shown businesses or close variants:\n- ${excludeNames.join('\n- ')}\n`
+          ? `\nExclude already-shown businesses:\n- ${excludeNames.join('\n- ')}\n`
           : '';
 
-      const searchPrompt = `Use Google Search to search live Google Maps listings, web directories (Justdial, Sulekha, IndiaMART, Shiksha), and official business websites for up to 12 REAL, currently operating "${category}" businesses, shops, schools, clinics, or institutes in or around "${location}", India${coordClause}.${exclusionClause}
-STRICT TRUTH RULES:
-1. NEVER invent, guess, or make up any business name, address, or phone number.
-2. Only include businesses you directly observed in Google Search results.
-3. For "phone", extract ONLY the real 10-digit Indian mobile/WhatsApp number explicitly found in the search results (digits only, starting with 6, 7, 8, or 9). If no real 10-digit mobile number was found for a listing, set "phone": "". Prioritize real businesses that have publicly listed 10-digit numbers.
-Return ONLY a raw JSON array (no markdown fences, no commentary) of objects with keys: "name", "category", "address", "phone".`;
+      const keywordClause = keyword
+        ? ` matching the specific name/keyword "${keyword}" (prioritize "${keyword}" listings)`
+        : '';
 
-      const plainPrompt = `List up to 12 REAL, well-known, publicly established "${category}" businesses, institutes, shops, clinics, or public directory listings actually operating in or around "${location}", India${coordClause}.${exclusionClause}
-STRICT TRUTH RULES:
-1. Include ONLY genuine, real-world organizations/businesses you know with high certainty from verified public directories (Justdial, Google Maps, Shiksha, Sulekha, official websites). NEVER invent fictional names.
-2. For "phone", ONLY provide a real 10-digit Indian mobile/WhatsApp number (starting with 6, 7, 8, or 9) if you are 100% certain of its real publicly listed helpline/office number; otherwise set "phone": "" (never guess or pattern-generate digits).
-Return ONLY a valid JSON array of objects with keys: "name", "category", "address", "phone".`;
+      const searchPrompt = `Find 8–10 REAL, currently operating "${category}" businesses/institutes${keywordClause} in "${location}", India${coordClause}.${exclusionClause}
+Rules:
+- Only real establishments observed in Google Search (Maps, Justdial, Sulekha, IndiaMART, official sites). NEVER invent names or numbers.
+- "phone": real 10-digit Indian mobile (starts 6/7/8/9) found in search results, or "" if unlisted.
+Return ONLY a raw JSON array: [{"name","category","address","phone"}].`;
 
-      const result = await Promise.race([
-        generateTab3WithFreeTierFallback(ai, {
-          searchPrompt,
-          plainPrompt,
-          searchSystemInstruction:
-            'You are a strict real-world Indian business directory researcher. Use Google Search to locate real, currently operating local businesses. Never fabricate business names or phone numbers.',
-          plainSystemInstruction:
-            'You are a factual Indian local business & public directory assistant. Return strictly valid JSON listing only real, well-known establishments for the requested city and category. Never invent fake names or fake phone numbers.',
-        }),
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('Google Search lead discovery timeout')), 24000)
-        ),
+      const overpassPromise = queryOverpassLocalBusinesses({
+        location,
+        category,
+        keyword,
+        coords,
+        excludeNames,
+        excludePhones: Array.from(excludePhoneSet),
+        limit: 10,
+      });
+
+      const hasGeminiKey = Boolean(process.env.GEMINI_API_KEY);
+      const geminiPromise = hasGeminiKey
+        ? runFastTab3GeminiSearch(getAiClient(), {
+            prompt: searchPrompt,
+            systemInstruction:
+              'Fast real-world Indian local business researcher. Use Google Search to extract up to 10 genuine operating businesses as a clean JSON array. Never invent fake phone digits.',
+            timeoutMs: 8000,
+          })
+        : Promise.reject(new Error('GEMINI_API_KEY is not configured in server environment secrets.'));
+
+      const [osmSettled, geminiSettled] = await Promise.allSettled([
+        overpassPromise,
+        geminiPromise,
       ]);
 
-      const parsed = result.items as Array<{
-        name?: string;
-        category?: string;
-        address?: string;
-        phone?: string;
-      }>;
+      const osmLeads: OverpassDiscoveredLead[] =
+        osmSettled.status === 'fulfilled' ? osmSettled.value : [];
 
-      const batchSeenNames = new Set(excludeNameSet);
-      const batchSeenPhones = new Set(excludePhoneSet);
+      let geminiLeads: OverpassDiscoveredLead[] = [];
+      let geminiModel = 'gemini-2.5-flash';
+      let geminiErr: unknown = null;
 
-      const isValidRealIndianMobile = (digits: string): boolean => {
-        if (!/^[6-9]\d{9}$/.test(digits)) return false;
-        if (/^(\d)\1{9}$/.test(digits)) return false;
-        if (digits === '9876543210' || digits === '1234567890') return false;
-        return true;
-      };
-
-      const providerLabel = result.usedGrounding
-        ? `Google Search (${result.model})`
-        : `Public Directory Grounded (${result.model})`;
-
-      const leads = (Array.isArray(parsed) ? parsed : [])
-        .map((item, idx) => {
+      if (geminiSettled.status === 'fulfilled') {
+        geminiModel = geminiSettled.value.model;
+        geminiLeads = geminiSettled.value.items.map((item, idx) => {
           const cleanName = safeStr(item.name, 140);
-          const rawDigits = safeStr(item.phone, 25).replace(/\D/g, '').slice(-10);
+          const phone = isVerifiedRealIndianMobile(safeStr(item.phone, 25));
           return {
             id: `gsearch_${Date.now()}_${idx}`,
             name: cleanName,
             category: safeStr(item.category, 80) || category,
             address: safeStr(item.address, 220) || location,
-            phone: isValidRealIndianMobile(rawDigits) ? rawDigits : '',
-            sourceMode: providerLabel,
+            phone,
+            sourceMode: `Google Search (${geminiModel})`,
           };
-        })
+        });
+      } else {
+        geminiErr = geminiSettled.reason;
+      }
+
+      const kwLower = keyword.toLowerCase();
+      const batchSeenNames = new Set(excludeNameSet);
+      const batchSeenPhones = new Set(excludePhoneSet);
+
+      const merged = [...geminiLeads, ...osmLeads]
         .filter((item) => {
           if (!item.name) return false;
           const nk = item.name.toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -897,9 +801,33 @@ Return ONLY a valid JSON array of objects with keys: "name", "category", "addres
           if (item.phone) batchSeenPhones.add(item.phone);
           return true;
         })
+        .sort((a, b) => {
+          const aKw = kwLower && a.name.toLowerCase().includes(kwLower) ? 10 : 0;
+          const bKw = kwLower && b.name.toLowerCase().includes(kwLower) ? 10 : 0;
+          const aPh = a.phone ? 5 : 0;
+          const bPh = b.phone ? 5 : 0;
+          return bKw + bPh - (aKw + aPh);
+        })
         .slice(0, 12);
 
-      res.json({ leads, provider: providerLabel });
+      if (merged.length === 0 && geminiErr) {
+        const status = getErrorStatus(geminiErr);
+        res.status(status >= 400 && status < 600 ? status : 500).json({
+          error: getErrorMessage(geminiErr),
+        });
+        return;
+      }
+
+      const usedGeminiCount = merged.filter((l) => l.sourceMode.startsWith('Google Search')).length;
+      const usedOsmCount = merged.filter((l) => l.sourceMode === 'OpenStreetMap Live').length;
+      const providerLabel =
+        usedGeminiCount > 0 && usedOsmCount > 0
+          ? `OpenStreetMap + Google Search (${geminiModel})`
+          : usedGeminiCount > 0
+          ? `Google Search (${geminiModel})`
+          : 'OpenStreetMap Live';
+
+      res.json({ leads: merged, provider: providerLabel });
     } catch (err) {
       const status = getErrorStatus(err);
       res.status(status >= 400 && status < 600 ? status : 500).json({
@@ -908,12 +836,13 @@ Return ONLY a valid JSON array of objects with keys: "name", "category", "addres
     }
   });
 
-  // 5b. Facebook Targeted Audience & Community Finder (Real Pages & Groups via Google Search Grounding)
+  // 5b. Fast Facebook Targeted Audience & Community Finder (8s Gemini 2.5 Flash + Google Search)
   app.post('/api/leads/facebook-audience', async (req: Request, res: Response) => {
     try {
       const location = safeStr(req.body?.location, 150);
       const radius = safeStr(req.body?.radius, 50) || 'Within 10 km';
       const interest = safeStr(req.body?.interest, 150);
+      const keyword = safeStr(req.body?.keyword, 120);
       const behavior = safeStr(req.body?.behavior, 120) || 'Actively Looking for Courses';
       const ageGroup = safeStr(req.body?.ageGroup, 80) || 'All Ages';
       const accountType = safeStr(req.body?.accountType, 60) || 'All Account Types';
@@ -925,7 +854,7 @@ Return ONLY a valid JSON array of objects with keys: "name", "category", "addres
         Number.isFinite(rawCoords.lat) &&
         Number.isFinite(rawCoords.lng);
       const coordClause = hasCoords
-        ? ` (exact GPS pin: ${Number(rawCoords!.lat).toFixed(5)}, ${Number(rawCoords!.lng).toFixed(5)})`
+        ? ` (GPS: ${Number(rawCoords!.lat).toFixed(5)}, ${Number(rawCoords!.lng).toFixed(5)})`
         : '';
       const rawExcludeNames = Array.isArray(req.body?.excludeNames) ? req.body.excludeNames : [];
 
@@ -945,44 +874,26 @@ Return ONLY a valid JSON array of objects with keys: "name", "category", "addres
       const ai = getAiClient();
       const exclusionClause =
         excludeNames.length > 0
-          ? `\nDO NOT repeat any of these previously shown pages/groups:\n- ${excludeNames.join('\n- ')}\n`
+          ? `\nExclude already-shown pages/groups:\n- ${excludeNames.join('\n- ')}\n`
           : '';
+      const keywordClause = keyword
+        ? `\n- Specific Name / Keyword Filter: "${keyword}" (PRIORITIZE Facebook Pages/Groups matching "${keyword}")`
+        : '';
 
-      const searchPrompt = `Use Google Search (including site:facebook.com) to find up to 12 REAL, LIVE public Facebook Pages, Business Accounts, and Public Facebook Groups located in or serving "${location}"${coordClause} (${radius}) matching:
-- Category / Target Interest: "${interest}"
-- Behavior / Intent: "${behavior}"
-- Segment: "${ageGroup}"
-- Requested Type: "${accountType}"${exclusionClause}
-STRICT TRUTH RULES:
-1. NEVER invent person names or fictional accounts. ONLY return real, live Facebook Pages, Business Accounts, or Public Groups found in Google Search results.
-2. Every result MUST have a real, exact "https://www.facebook.com/..." Page or "/groups/..." URL directly observed in search results (NEVER fabricate or use /search/ URLs).
-Return ONLY a raw JSON array (no markdown fences) of objects with keys:
-- "name": exact real public Facebook Page or Group title
-- "handle": "@slug" derived from the real Facebook URL
-- "accountType": "Business Page" | "Public Group"
-- "location": real area/city served around ${location}
-- "intentSummary": 1 short factual sentence describing what this Page/Group posts or serves
-- "profileUrl": exact real "https://www.facebook.com/..." URL from search results`;
+      const searchPrompt = `Use Google Search (including site:facebook.com) to find 8–10 REAL, LIVE public Facebook Pages, Business Accounts, or Public Groups in or serving "${location}"${coordClause} (${radius}):
+- Category / Interest: "${interest}"${keywordClause}
+- Behavior: "${behavior}" | Segment: "${ageGroup}" | Type: "${accountType}"${exclusionClause}
+Rules:
+1. NEVER invent person names or fake URLs. Only real Facebook Pages/Groups observed in Google Search.
+2. Each item must have a real "https://www.facebook.com/..." Page or "/groups/..." URL (never /search/ URLs).
+Return ONLY a raw JSON array: [{"name","handle","accountType":"Business Page"|"Public Group","location","intentSummary","profileUrl"}].`;
 
-      const plainPrompt = `List up to 12 REAL, publicly known Facebook Pages, Business Accounts, and Public Facebook Groups serving "${location}"${coordClause} (${radius}) matching "${interest}" (${behavior}, ${ageGroup}, ${accountType}).${exclusionClause}
-STRICT TRUTH RULES:
-1. NEVER invent person names or fictional profiles. Include ONLY verified public organizations, local community groups, colleges, coaching brands, or businesses with genuine known "https://www.facebook.com/..." Page or "/groups/..." URLs.
-2. Do NOT use "/search/" URLs. Only include items whose real public Facebook Page/Group URL you know accurately.
-Return ONLY a valid JSON array of objects with keys: "name", "handle", "accountType" ("Business Page" | "Public Group"), "location", "intentSummary", "profileUrl".`;
-
-      const result = await Promise.race([
-        generateTab3WithFreeTierFallback(ai, {
-          searchPrompt,
-          plainPrompt,
-          searchSystemInstruction:
-            'You are a precision Meta/Facebook researcher for India. Extract ONLY real, live Facebook Pages, Business Accounts, and Public Groups from Google Search results. Never invent fictional names or URLs.',
-          plainSystemInstruction:
-            'You are a factual Meta/Facebook directory assistant for India. Return strictly valid JSON of verified real-world Facebook Pages, Business Accounts, and Public Groups. Never fabricate personal names or fake URLs.',
-        }),
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('Facebook audience search timeout')), 24000)
-        ),
-      ]);
+      const result = await runFastTab3GeminiSearch(ai, {
+        prompt: searchPrompt,
+        systemInstruction:
+          'Fast Meta/Facebook directory researcher for India. Extract 8-10 real live Facebook Pages, Business Accounts, and Public Groups from Google Search as a clean JSON array. Never fabricate names or URLs.',
+        timeoutMs: 8000,
+      });
 
       const parsed = result.items as Array<{
         name?: string;
@@ -993,11 +904,10 @@ Return ONLY a valid JSON array of objects with keys: "name", "handle", "accountT
         profileUrl?: string;
       }>;
 
-      const providerLabel = result.usedGrounding
-        ? `Facebook Live Search (${result.model})`
-        : `Verified Facebook Directory (${result.model})`;
-
+      const providerLabel = `Facebook Live Search (${result.model})`;
+      const kwLower = keyword.toLowerCase();
       const batchSeen = new Set(excludeNameSet);
+
       const leads = (Array.isArray(parsed) ? parsed : [])
         .map((item, idx) => {
           const cleanName = safeStr(item.name, 140);
@@ -1059,6 +969,12 @@ Return ONLY a valid JSON array of objects with keys: "name", "handle", "accountT
           if (!nk || batchSeen.has(nk)) return false;
           batchSeen.add(nk);
           return true;
+        })
+        .sort((a, b) => {
+          if (!kwLower) return 0;
+          const aHit = `${a.name} ${a.handle}`.toLowerCase().includes(kwLower) ? 1 : 0;
+          const bHit = `${b.name} ${b.handle}`.toLowerCase().includes(kwLower) ? 1 : 0;
+          return bHit - aHit;
         })
         .slice(0, 12);
 

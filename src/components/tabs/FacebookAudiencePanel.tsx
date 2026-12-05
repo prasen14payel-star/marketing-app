@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import type { BusinessProfile, LeadRecord } from '../../types';
 import { apiService } from '../../services/apiService';
-import { formatFriendlyGeminiError } from '../../services/clientGeminiFallback';
+import { formatFriendlyGeminiError } from '../../utils/errorFormatter';
 import {
   getFacebookMessageUrl,
   normalizeFacebookUrl,
@@ -120,6 +120,7 @@ export function FacebookAudiencePanel({
   const [selectedInterest, setSelectedInterest] =
     useState<FacebookInterestOption>('Student (School / College)');
   const [customInterest, setCustomInterest] = useState('');
+  const [searchKeyword, setSearchKeyword] = useState('');
   const [behavior, setBehavior] = useState<FacebookBehaviorOption>(
     'Actively Looking for Courses'
   );
@@ -221,6 +222,7 @@ export function FacebookAudiencePanel({
         location: location.trim(),
         radius,
         interest: activeInterest,
+        keyword: searchKeyword.trim(),
         behavior,
         ageGroup,
         accountType,
@@ -631,8 +633,26 @@ export function FacebookAudiencePanel({
         )}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-end">
-          {/* 4a. Age Group */}
-          <div className="lg:col-span-4">
+          {/* 4a. Specific Name / Keyword */}
+          <div className="sm:col-span-2 lg:col-span-4">
+            <label
+              htmlFor="fb-keyword-input"
+              className="block text-xs font-semibold text-slate-700 mb-1"
+            >
+              🔍 Business / Page / Person Name or Keyword (Optional)
+            </label>
+            <input
+              id="fb-keyword-input"
+              type="text"
+              value={searchKeyword}
+              onChange={(e) => setSearchKeyword(e.target.value)}
+              placeholder='e.g. "Computer", "Coaching", "Academy", "Sharma"'
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+            />
+          </div>
+
+          {/* 4b. Age Group */}
+          <div className="lg:col-span-3">
             <label className="block text-xs font-semibold text-slate-700 mb-1">
               4a. Target Age Group
             </label>
@@ -649,8 +669,8 @@ export function FacebookAudiencePanel({
             </select>
           </div>
 
-          {/* 4b. Account Type */}
-          <div className="lg:col-span-4">
+          {/* 4c. Account Type */}
+          <div className="lg:col-span-2">
             <label className="block text-xs font-semibold text-slate-700 mb-1">
               4b. Account Type
             </label>
@@ -667,11 +687,11 @@ export function FacebookAudiencePanel({
             </select>
           </div>
 
-          <div className="lg:col-span-4">
+          <div className="sm:col-span-2 lg:col-span-3">
             <button
               type="submit"
               disabled={searching}
-              className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60 transition-colors"
+              className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60 transition-colors whitespace-nowrap"
             >
               {searching ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -710,16 +730,11 @@ export function FacebookAudiencePanel({
                 liveError.toLowerCase().includes('rate limit') ||
                 liveError.toLowerCase().includes('busy')
                   ? 'Live Facebook Search Free-Tier Quota Temporarily Busy'
-                  : liveError.toLowerCase().includes('not configured') ||
-                    liveError.toLowerCase().includes('api key')
-                  ? 'Live Facebook Search Requires a Configured Gemini API Key'
                   : 'Live Facebook Search Notice'}
               </h3>
               <p className="text-xs text-amber-900 break-words">{liveError}</p>
               <p className="text-xs text-amber-800">
-                Ensure <code className="font-mono font-semibold">GEMINI_API_KEY</code> (or{' '}
-                <code className="font-mono font-semibold">VITE_GEMINI_API_KEY</code>) is set in{' '}
-                <strong>Settings &rarr; Environment Variables / Secrets</strong>, or search live Facebook Pages &amp; Groups directly below:
+                You can also search live Facebook Pages &amp; Groups or Google Maps directly below:
               </p>
             </div>
           </div>
@@ -727,7 +742,7 @@ export function FacebookAudiencePanel({
             <a
               href={`https://www.facebook.com/search/pages/?q=${encodeURIComponent(
                 sanitizeFacebookQuery(
-                  `${activeInterest || 'Business'} ${location.split(',')[0] || location}`
+                  `${searchKeyword.trim() || activeInterest || 'Business'} ${location.split(',')[0] || location}`
                 )
               )}`}
               target="_blank"
@@ -740,7 +755,7 @@ export function FacebookAudiencePanel({
             <a
               href={`https://www.facebook.com/search/groups/?q=${encodeURIComponent(
                 sanitizeFacebookQuery(
-                  `${activeInterest || 'Community'} ${location.split(',')[0] || location}`
+                  `${searchKeyword.trim() || activeInterest || 'Community'} ${location.split(',')[0] || location}`
                 )
               )}`}
               target="_blank"
@@ -752,7 +767,7 @@ export function FacebookAudiencePanel({
             </a>
             <a
               href={`https://www.google.com/maps/search/${encodeURIComponent(
-                `${activeInterest || 'Local Business'} ${location.trim()}`
+                `${searchKeyword.trim() || activeInterest || 'Local Business'} ${location.trim()}`
               )}`}
               target="_blank"
               rel="noreferrer"

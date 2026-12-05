@@ -6,7 +6,8 @@ import type {
   ContentTone,
   RealisticAdCastTheme,
 } from '../types';
-import { clientGeminiFallback, formatFriendlyGeminiError } from './clientGeminiFallback';
+import { formatFriendlyGeminiError } from '../utils/errorFormatter';
+import { queryOverpassLocalBusinesses } from './overpassService';
 import type {
   FacebookAccountTypeOption,
   FacebookAgeGroupOption,
@@ -126,7 +127,7 @@ export const apiService = {
     try {
       const data = await postJson<{
         variations?: Array<Omit<CaptionVariation, 'id'>>;
-      }>('/api/ai/captions', params);
+      }>('/api/ai/captions', params, 25000);
       const list = Array.isArray(data?.variations) ? data.variations : [];
       return list.map((v, idx) => ({
         id: `cap_${Date.now()}_${idx}`,
@@ -138,10 +139,7 @@ export const apiService = {
         hashtags: Array.isArray(v.hashtags) ? v.hashtags : [],
       }));
     } catch (err) {
-      if (shouldFallback(err)) {
-        return clientGeminiFallback.generateCaptions(params);
-      }
-      throw err;
+      throw new Error(formatFriendlyGeminiError(err));
     }
   },
 
@@ -158,21 +156,14 @@ export const apiService = {
       params.variationSeed || Date.now() + Math.floor(Math.random() * 1000000);
     const enrichedParams = { ...params, variationSeed: uniqueSeed };
 
-    // 1. Try Gemini Image API (imagen-3.0-generate-002 / gemini-2.0-flash-exp-image-generation / flash-image)
+    // 1. Try server-side Gemini Image API
     try {
       const data = await postJson<{ imageUrl?: string }>('/api/ai/image', enrichedParams, 25000);
       if (data?.imageUrl) {
         return data.imageUrl;
       }
-    } catch (err) {
-      if (shouldFallback(err)) {
-        try {
-          const clientImg = await clientGeminiFallback.generatePosterImage(enrichedParams);
-          if (clientImg) return clientImg;
-        } catch {
-          // Fall through cleanly to clean keyword-matched studio photography
-        }
-      }
+    } catch {
+      // Fall through cleanly to keyword-matched studio photography
     }
 
     // 2. Clean Keyword-Matched Studio Photography (loremflickr with unique lock seed — zero rate limits)
@@ -334,31 +325,12 @@ export const apiService = {
         };
       }
     } catch (err) {
-      if (shouldFallback(err)) {
-        try {
-          const clientRes = await clientGeminiFallback.generateVideoScenes(params);
-          return {
-            scenes: await hydrateDistinctFallbacks(clientRes.scenes),
-            aiGeneratedCount: clientRes.aiGeneratedCount,
-            warning: clientRes.warning,
-          };
-        } catch (clientErr) {
-          return {
-            scenes: await hydrateDistinctFallbacks([]),
-            aiGeneratedCount: 0,
-            warning:
-              clientErr instanceof Error
-                ? clientErr.message
-                : 'Generated 4 distinct bright studio scenes.',
-          };
-        }
-      }
       return {
         scenes: await hydrateDistinctFallbacks([]),
         aiGeneratedCount: 0,
         warning:
           err instanceof Error
-            ? err.message
+            ? formatFriendlyGeminiError(err)
             : 'Generated 4 distinct bright studio scenes.',
       };
     }
@@ -377,13 +349,10 @@ export const apiService = {
     address?: string;
   }): Promise<string> {
     try {
-      const data = await postJson<{ message?: string }>('/api/ai/notice', params);
+      const data = await postJson<{ message?: string }>('/api/ai/notice', params, 20000);
       return data?.message ?? '';
     } catch (err) {
-      if (shouldFallback(err)) {
-        return clientGeminiFallback.generateNoticeText(params);
-      }
-      throw err;
+      throw new Error(formatFriendlyGeminiError(err));
     }
   },
 
@@ -394,19 +363,17 @@ export const apiService = {
     business: BusinessProfile;
   }): Promise<string> {
     try {
-      const data = await postJson<{ reply?: string }>('/api/ai/auto-reply', params);
+      const data = await postJson<{ reply?: string }>('/api/ai/auto-reply', params, 20000);
       return data?.reply ?? '';
     } catch (err) {
-      if (shouldFallback(err)) {
-        return clientGeminiFallback.generateAutoReply(params);
-      }
-      throw err;
+      throw new Error(formatFriendlyGeminiError(err));
     }
   },
 
   async discoverLeads(params: {
     location: string;
     category: string;
+    keyword?: string;
     coords?: { lat: number; lng: number } | null;
     excludeNames?: string[];
     excludePhones?: string[];
@@ -421,9 +388,6 @@ export const apiService = {
     }>;
     provider: string;
   }> {
-    const hasBrowserGeminiKey =
-      typeof import.meta.env.VITE_GEMINI_API_KEY === 'string' &&
-      import.meta.env.VITE_GEMINI_API_KEY.trim().length > 0;
     const excludeNameSet = new Set(
       (params.excludeNames ?? []).map((n) => n.toLowerCase().replace(/[^a-z0-9]/g, '')).filter(Boolean)
     );
@@ -447,7 +411,7 @@ export const apiService = {
       });
     };
 
-    // 1. Try server endpoint first (with generous timeout for free-tier multi-model fallback)
+    // 1. Try fast server endpoint first (parallel Overpass + 8s Gemini Search cap)
     let serverErr: unknown = null;
     try {
       const data = await postJson<{
@@ -460,35 +424,42 @@ export const apiService = {
           sourceMode: string;
         }>;
         provider?: string;
-      }>('/api/leads/discover', params, 26000);
+      }>('/api/leads/discover', params, 10500);
 
       const safeLeads = filterUnseen(Array.isArray(data?.leads) ? data.leads : []);
       return {
         leads: safeLeads,
-        provider: data?.provider || 'Google Search (gemini-2.0-flash)',
+        provider: data?.provider || 'OpenStreetMap + Google Search (gemini-2.5-flash)',
       };
     } catch (err) {
       serverErr = err;
     }
 
-    // 2. Fallback to browser Gemini Google Search + plain-text grounded prompt using VITE_GEMINI_API_KEY
-    if (hasBrowserGeminiKey) {
-      const clientResult = await clientGeminiFallback.discoverLeads(params);
-      const safeClientLeads = filterUnseen(
-        Array.isArray(clientResult?.leads) ? clientResult.leads : []
-      );
-      return {
-        leads: safeClientLeads,
-        provider: clientResult.provider || 'Google Search (gemini-2.0-flash)',
-      };
+    // 2. Non-Gemini OpenStreetMap fallback if server route timed out / was unreachable
+    if (serverErr instanceof EndpointBypassedError) {
+      try {
+        const osmLeads = await queryOverpassLocalBusinesses({
+          location: params.location,
+          category: params.category,
+          keyword: params.keyword,
+          coords: params.coords,
+          excludeNames: params.excludeNames,
+          excludePhones: params.excludePhones,
+          limit: 10,
+        });
+        const safeOsm = filterUnseen(osmLeads);
+        if (safeOsm.length > 0) {
+          return {
+            leads: safeOsm,
+            provider: 'OpenStreetMap Live',
+          };
+        }
+      } catch {
+        // Fall through to friendly error below
+      }
     }
 
-    // 3. Propagate clean human-friendly error (never raw JSON 429)
-    if (serverErr instanceof EndpointBypassedError) {
-      throw new Error(
-        'Gemini API Key is not configured for live search. Add VITE_GEMINI_API_KEY (or server GEMINI_API_KEY) in Settings / Environment Variables.'
-      );
-    }
+    // 3. Propagate clean human-friendly error
     throw new Error(formatFriendlyGeminiError(serverErr));
   },
 
@@ -496,6 +467,7 @@ export const apiService = {
     location: string;
     radius: string;
     interest: string;
+    keyword?: string;
     behavior: FacebookBehaviorOption;
     ageGroup: FacebookAgeGroupOption;
     accountType: FacebookAccountTypeOption;
@@ -506,9 +478,6 @@ export const apiService = {
     leads: FacebookAudienceLead[];
     provider: string;
   }> {
-    const hasBrowserGeminiKey =
-      typeof import.meta.env.VITE_GEMINI_API_KEY === 'string' &&
-      import.meta.env.VITE_GEMINI_API_KEY.trim().length > 0;
     const excludeNameSet = new Set(
       (params.excludeNames ?? []).map((n) => n.toLowerCase().replace(/[^a-z0-9]/g, '')).filter(Boolean)
     );
@@ -522,36 +491,19 @@ export const apiService = {
       });
     };
 
-    let serverErr: unknown = null;
     try {
       const data = await postJson<{
         leads?: FacebookAudienceLead[];
         provider?: string;
-      }>('/api/leads/facebook-audience', params, 26000);
+      }>('/api/leads/facebook-audience', params, 10500);
       const safeLeads = filterUnseen(Array.isArray(data?.leads) ? data.leads : []);
       return {
         leads: safeLeads,
-        provider: data?.provider || 'Facebook Live Search (gemini-2.0-flash)',
+        provider: data?.provider || 'Facebook Live Search (gemini-2.5-flash)',
       };
     } catch (err) {
-      serverErr = err;
+      throw new Error(formatFriendlyGeminiError(err));
     }
-
-    if (hasBrowserGeminiKey) {
-      const clientRes = await clientGeminiFallback.discoverFacebookAudience(params);
-      const safeClient = filterUnseen(Array.isArray(clientRes?.leads) ? clientRes.leads : []);
-      return {
-        leads: safeClient,
-        provider: clientRes.provider || 'Facebook Live Search (gemini-2.0-flash)',
-      };
-    }
-
-    if (serverErr instanceof EndpointBypassedError) {
-      throw new Error(
-        'Gemini API Key is not configured for live search. Add VITE_GEMINI_API_KEY (or server GEMINI_API_KEY) in Settings / Environment Variables.'
-      );
-    }
-    throw new Error(formatFriendlyGeminiError(serverErr));
   },
 
   async publishSocialPost(params: {
