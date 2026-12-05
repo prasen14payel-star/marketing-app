@@ -68,13 +68,7 @@ export function buildCleanFacebookSearchUrl(lead: {
   const cleanCity = sanitizeFacebookQuery(rawCity);
   const cleanQuery = [cleanName, cleanCity].filter(Boolean).join(' ').trim() || 'Kolkata';
 
-  const typeLower = (lead.accountType || '').toLowerCase();
-  const isGroup =
-    typeLower.includes('group') || /\b(group|forum|community|circle|club)\b/i.test(lead.name);
-
-  return isGroup
-    ? `https://www.facebook.com/search/groups/?q=${encodeURIComponent(cleanQuery)}`
-    : `https://www.facebook.com/search/pages/?q=${encodeURIComponent(cleanQuery)}`;
+  return `https://www.facebook.com/search/top/?q=${encodeURIComponent(cleanQuery)}`;
 }
 
 export function normalizeFacebookUrl(
@@ -82,10 +76,13 @@ export function normalizeFacebookUrl(
   lead: { name: string; location: string; accountType?: string }
 ): string {
   const trimmed = (rawUrl || '').trim();
-  const normalizedProtocol = trimmed.replace(/^https?:\/\/(m\.|web\.|mobile\.)?facebook\.com\//i, 'https://www.facebook.com/');
+  const normalizedProtocol = trimmed.replace(
+    /^https?:\/\/(m\.|web\.|mobile\.)?facebook\.com\//i,
+    'https://www.facebook.com/'
+  );
   if (
     normalizedProtocol.startsWith('https://www.facebook.com/') &&
-    !normalizedProtocol.includes('/search/top')
+    normalizedProtocol.length > 'https://www.facebook.com/'.length + 1
   ) {
     return normalizedProtocol;
   }

@@ -186,7 +186,7 @@ export function LeadFinderTab({
       });
 
       const newLeads = recordAndFilterUniqueLeads(Array.isArray(data?.leads) ? data.leads : []);
-      const usedProvider = data?.provider || 'Google Search (Gemini 2.5)';
+      const usedProvider = data?.provider || 'OpenStreetMap + Google Search (gemini-3.5-flash-lite)';
 
       if (newLeads.length === 0) {
         if (mode === 'replace') {
@@ -702,7 +702,7 @@ export function LeadFinderTab({
               <ExternalLink className="h-3 w-3" />
             </a>
             <a
-              href={`https://www.facebook.com/search/pages/?q=${encodeURIComponent(
+              href={`https://www.facebook.com/search/top/?q=${encodeURIComponent(
                 sanitizeFacebookQuery(
                   `${searchKeyword.trim() || activeCategory || 'Business'} ${location.split(',')[0] || location}`
                 )
@@ -833,7 +833,7 @@ export function LeadFinderTab({
                               Justdial
                             </a>
                             <a
-                              href={`https://www.facebook.com/search/pages/?q=${encodeURIComponent(
+                              href={`https://www.facebook.com/search/top/?q=${encodeURIComponent(
                                 sanitizeFacebookQuery(
                                   `${lead.name} ${location.split(',')[0] || location}`
                                 )

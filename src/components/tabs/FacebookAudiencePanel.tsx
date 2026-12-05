@@ -232,7 +232,7 @@ export function FacebookAudiencePanel({
       });
 
       const newLeads = recordAndFilterAudience(Array.isArray(data?.leads) ? data.leads : []);
-      const usedProvider = data?.provider || 'Facebook Live Search (Gemini 2.5)';
+      const usedProvider = data?.provider || 'Facebook Live Search (gemini-3.5-flash-lite)';
 
       if (newLeads.length === 0) {
         if (mode === 'replace') {
@@ -740,7 +740,7 @@ export function FacebookAudiencePanel({
           </div>
           <div className="flex flex-wrap items-center gap-2 pl-8">
             <a
-              href={`https://www.facebook.com/search/pages/?q=${encodeURIComponent(
+              href={`https://www.facebook.com/search/top/?q=${encodeURIComponent(
                 sanitizeFacebookQuery(
                   `${searchKeyword.trim() || activeInterest || 'Business'} ${location.split(',')[0] || location}`
                 )

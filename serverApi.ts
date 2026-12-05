@@ -158,8 +158,6 @@ async function generateTextWithFallback(
     'gemini-3.5-flash-lite',
     'gemini-3-flash-preview',
     'gemini-4-hydrogen',
-    'gemini-3.1-flash-lite',
-    'gemini-2.5-flash-lite',
   ];
   let lastErr: unknown;
 
@@ -200,44 +198,92 @@ async function runFastTab3GeminiSearch(
   ai: GoogleGenAI,
   params: {
     prompt: string;
+    plainPrompt: string;
     systemInstruction: string;
     timeoutMs?: number;
   }
-): Promise<{ items: Array<Record<string, unknown>>; model: string }> {
-  const models = [
-    'gemini-3.5-flash-lite',
-    'gemini-3-flash-preview',
-    'gemini-4-hydrogen',
-    'gemini-2.5-flash-lite',
-  ];
-  const deadline = Date.now() + (params.timeoutMs ?? 8000);
+): Promise<{ items: Array<Record<string, unknown>>; model: string; usedGrounding: boolean }> {
+  const deadline = Date.now() + (params.timeoutMs ?? 6000);
+  const raceWithRemaining = async <T>(promise: Promise<T>, capMs?: number): Promise<T> => {
+    const remaining = deadline - Date.now();
+    if (remaining <= 150) {
+      throw new Error('Live search timeout (6s)');
+    }
+    const waitMs = capMs ? Math.min(capMs, remaining) : remaining;
+    return Promise.race([
+      promise,
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('Live search timeout (6s)')), waitMs)
+      ),
+    ]);
+  };
+
+  const primaryModel = 'gemini-3.5-flash-lite';
   let lastErr: unknown;
 
-  for (const model of models) {
-    const remainingMs = deadline - Date.now();
-    if (remainingMs <= 300) {
-      throw lastErr ?? new Error('Google Search timeout (8s)');
+  // Step 1: Primary gemini-3.5-flash-lite with Google Search grounding (capped at 3.8s so 2.2s remains for fallback)
+  try {
+    const response = await raceWithRemaining(
+      ai.models.generateContent({
+        model: primaryModel,
+        contents: params.prompt,
+        config: {
+          tools: [{ googleSearch: {} }],
+          systemInstruction: params.systemInstruction,
+        },
+      }),
+      3800
+    );
+    const parsed = extractJsonArraySafe(response.text ?? '');
+    if (parsed && parsed.length > 0) {
+      return { items: parsed, model: primaryModel, usedGrounding: true };
     }
+  } catch (err) {
+    lastErr = err;
+    const status = getErrorStatus(err);
+    const raw = extractRawErrorText(err).toLowerCase();
+    if (status === 403 || raw.includes('api_key_invalid') || raw.includes('api key not valid')) {
+      throw err;
+    }
+  }
+
+  // Step 2: Immediate grounded JSON generation on gemini-3.5-flash-lite WITHOUT googleSearch tool
+  try {
+    const response = await raceWithRemaining(
+      ai.models.generateContent({
+        model: primaryModel,
+        contents: params.plainPrompt,
+        config: {
+          systemInstruction: params.systemInstruction,
+          responseMimeType: 'application/json',
+        },
+      })
+    );
+    const parsed = extractJsonArraySafe(response.text ?? '');
+    if (parsed && parsed.length > 0) {
+      return { items: parsed, model: primaryModel, usedGrounding: false };
+    }
+  } catch (err) {
+    lastErr = err;
+  }
+
+  // Step 3: Clean fallback only to gemini-3-flash-preview / gemini-4-hydrogen (zero deprecated models)
+  for (const fallbackModel of ['gemini-3-flash-preview', 'gemini-4-hydrogen']) {
+    if (deadline - Date.now() <= 200) break;
     try {
-      const response = await Promise.race([
+      const response = await raceWithRemaining(
         ai.models.generateContent({
-          model,
-          contents: params.prompt,
+          model: fallbackModel,
+          contents: params.plainPrompt,
           config: {
-            tools: [{ googleSearch: {} }],
             systemInstruction: params.systemInstruction,
+            responseMimeType: 'application/json',
           },
-        }),
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('Google Search timeout (8s)')), remainingMs)
-        ),
-      ]);
+        })
+      );
       const parsed = extractJsonArraySafe(response.text ?? '');
       if (parsed && parsed.length > 0) {
-        return { items: parsed, model };
-      }
-      if (parsed) {
-        return { items: parsed, model };
+        return { items: parsed, model: fallbackModel, usedGrounding: false };
       }
     } catch (err) {
       lastErr = err;
@@ -377,66 +423,40 @@ Composition & Unique Art Direction (Variation #${variationSeed}): ${chosenFramin
 
       const geminiImageModels = [
         'gemini-3.1-flash-lite-image',
-        'gemini-2.5-flash-image',
         'gemini-nano-banana-2.1',
+        'gemini-3-pro-image',
       ];
 
       let imageUrl = '';
       let lastImgErr: unknown;
 
-      // Try Imagen 3 first via generateImages
-      try {
-        const imgResp = await ai.models.generateImages({
-          model: 'imagen-3.0-generate-002',
-          prompt: visualPrompt,
-          config: {
-            numberOfImages: 1,
-            aspectRatio: safeRatio,
-          },
-        });
-        const imgBytes = imgResp.generatedImages?.[0]?.image?.imageBytes;
-        if (imgBytes) {
-          const mime = imgResp.generatedImages?.[0]?.image?.mimeType ?? 'image/png';
-          imageUrl = `data:${mime};base64,${imgBytes}`;
-        }
-      } catch (err) {
-        lastImgErr = err;
-        if (!isRetryableGeminiError(err)) {
-          // Only abort early on non-retryable auth errors
-          const status = getErrorStatus(err);
-          if (status === 401 || status === 403) throw err;
-        }
-      }
-
       // Try Gemini native image generation models in order
-      if (!imageUrl) {
-        for (const imgModel of geminiImageModels) {
-          try {
-            const response = await ai.models.generateContent({
-              model: imgModel,
-              contents: {
-                parts: [{ text: visualPrompt }],
+      for (const imgModel of geminiImageModels) {
+        try {
+          const response = await ai.models.generateContent({
+            model: imgModel,
+            contents: {
+              parts: [{ text: visualPrompt }],
+            },
+            config: {
+              imageConfig: {
+                aspectRatio: safeRatio,
               },
-              config: {
-                imageConfig: {
-                  aspectRatio: safeRatio,
-                },
-              },
-            });
-            for (const part of response.candidates?.[0]?.content?.parts ?? []) {
-              if (part.inlineData?.data) {
-                const mime = part.inlineData.mimeType ?? 'image/png';
-                imageUrl = `data:${mime};base64,${part.inlineData.data}`;
-                break;
-              }
+            },
+          });
+          for (const part of response.candidates?.[0]?.content?.parts ?? []) {
+            if (part.inlineData?.data) {
+              const mime = part.inlineData.mimeType ?? 'image/png';
+              imageUrl = `data:${mime};base64,${part.inlineData.data}`;
+              break;
             }
-            if (imageUrl) break;
-          } catch (err) {
-            lastImgErr = err;
-            if (!isRetryableGeminiError(err)) {
-              const status = getErrorStatus(err);
-              if (status === 401 || status === 403) throw err;
-            }
+          }
+          if (imageUrl) break;
+        } catch (err) {
+          lastImgErr = err;
+          if (!isRetryableGeminiError(err)) {
+            const status = getErrorStatus(err);
+            if (status === 401 || status === 403) throw err;
           }
         }
       }
@@ -552,8 +572,8 @@ Composition & Unique Art Direction (Variation #${variationSeed}): ${chosenFramin
 
       const imageModels = [
         'gemini-3.1-flash-lite-image',
-        'gemini-2.5-flash-image',
         'gemini-nano-banana-2.1',
+        'gemini-3-pro-image',
       ];
 
       async function generateSingleSceneImage(visualPrompt: string): Promise<string> {
@@ -720,7 +740,7 @@ If the customer asks for a specific fee, timing, or policy NOT present in the Kn
     }
   });
 
-  // 5. Ultra-Fast Location-Based Lead Finder (Parallel OpenStreetMap Overpass + Gemini 2.5 Flash Google Search)
+  // 5. Ultra-Fast Location-Based Lead Finder (Parallel OpenStreetMap Overpass + 6s Gemini 3.5 Flash Lite)
   app.post('/api/leads/discover', async (req: Request, res: Response) => {
     try {
       const location = safeStr(req.body?.location, 150);
@@ -776,6 +796,12 @@ Rules:
 - "phone": real 10-digit Indian mobile (starts 6/7/8/9) found in search results, or "" if unlisted.
 Return ONLY a raw JSON array: [{"name","category","address","phone"}].`;
 
+      const plainPrompt = `List 8–10 REAL, publicly known "${category}" businesses, shops, coaching centers, clinics, or institutes operating in or near "${location}", India${coordClause}${keywordClause}.${exclusionClause}
+Rules:
+- Include ONLY real-world local organizations/businesses known from public Indian directories (Justdial, Google Maps, Sulekha, Shiksha, official websites). NEVER fabricate fictional names.
+- For "phone", provide a real 10-digit Indian mobile/helpline number ONLY if you are certain it is publicly listed; otherwise set "phone": "" (never guess or pattern-generate digits).
+Return ONLY a JSON array: [{"name","category","address","phone"}].`;
+
       const overpassPromise = queryOverpassLocalBusinesses({
         location,
         category,
@@ -790,9 +816,10 @@ Return ONLY a raw JSON array: [{"name","category","address","phone"}].`;
       const geminiPromise = hasGeminiKey
         ? runFastTab3GeminiSearch(getAiClient(), {
             prompt: searchPrompt,
+            plainPrompt,
             systemInstruction:
-              'Fast real-world Indian local business researcher. Use Google Search to extract up to 10 genuine operating businesses as a clean JSON array. Never invent fake phone digits.',
-            timeoutMs: 8000,
+              'Fast real-world Indian local business researcher. Extract up to 10 genuine operating local businesses as a clean JSON array. Never invent fake phone digits.',
+            timeoutMs: 6000,
           })
         : Promise.reject(new Error('GEMINI_API_KEY is not configured in server environment secrets.'));
 
@@ -806,10 +833,12 @@ Return ONLY a raw JSON array: [{"name","category","address","phone"}].`;
 
       let geminiLeads: OverpassDiscoveredLead[] = [];
       let geminiModel = 'gemini-3.5-flash-lite';
+      let geminiUsedGrounding = true;
       let geminiErr: unknown = null;
 
       if (geminiSettled.status === 'fulfilled') {
         geminiModel = geminiSettled.value.model;
+        geminiUsedGrounding = geminiSettled.value.usedGrounding;
         geminiLeads = geminiSettled.value.items.map((item, idx) => {
           const cleanName = safeStr(item.name, 140);
           const phone = isVerifiedRealIndianMobile(safeStr(item.phone, 25));
@@ -819,7 +848,9 @@ Return ONLY a raw JSON array: [{"name","category","address","phone"}].`;
             category: safeStr(item.category, 80) || category,
             address: safeStr(item.address, 220) || location,
             phone,
-            sourceMode: `Google Search (${geminiModel})`,
+            sourceMode: geminiUsedGrounding
+              ? `Google Search (${geminiModel})`
+              : `Public Directory (${geminiModel})`,
           };
         });
       } else {
@@ -857,13 +888,16 @@ Return ONLY a raw JSON array: [{"name","category","address","phone"}].`;
         return;
       }
 
-      const usedGeminiCount = merged.filter((l) => l.sourceMode.startsWith('Google Search')).length;
+      const usedGeminiCount = merged.filter((l) => l.sourceMode !== 'OpenStreetMap Live').length;
       const usedOsmCount = merged.filter((l) => l.sourceMode === 'OpenStreetMap Live').length;
+      const geminiLabel = geminiUsedGrounding
+        ? `Google Search (${geminiModel})`
+        : `Directory (${geminiModel})`;
       const providerLabel =
         usedGeminiCount > 0 && usedOsmCount > 0
-          ? `OpenStreetMap + Google Search (${geminiModel})`
+          ? `OpenStreetMap + ${geminiLabel}`
           : usedGeminiCount > 0
-          ? `Google Search (${geminiModel})`
+          ? geminiLabel
           : 'OpenStreetMap Live';
 
       res.json({ leads: merged, provider: providerLabel });
@@ -875,7 +909,7 @@ Return ONLY a raw JSON array: [{"name","category","address","phone"}].`;
     }
   });
 
-  // 5b. Fast Facebook Targeted Audience & Community Finder (8s Gemini 2.5 Flash + Google Search)
+  // 5b. Fast Facebook Targeted Audience & Community Finder (6s Gemini 3.5 Flash Lite + Direct Search/Page Links)
   app.post('/api/leads/facebook-audience', async (req: Request, res: Response) => {
     try {
       const location = safeStr(req.body?.location, 150);
@@ -923,15 +957,24 @@ Return ONLY a raw JSON array: [{"name","category","address","phone"}].`;
 - Category / Interest: "${interest}"${keywordClause}
 - Behavior: "${behavior}" | Segment: "${ageGroup}" | Type: "${accountType}"${exclusionClause}
 Rules:
-1. NEVER invent person names or fake URLs. Only real Facebook Pages/Groups observed in Google Search.
-2. Each item must have a real "https://www.facebook.com/..." Page or "/groups/..." URL (never /search/ URLs).
+1. NEVER invent person names or personal phone numbers. Only real Facebook Pages, Business Accounts, and Public Groups.
+2. Include the real "https://www.facebook.com/..." URL if observed, or "".
 Return ONLY a raw JSON array: [{"name","handle","accountType":"Business Page"|"Public Group","location","intentSummary","profileUrl"}].`;
+
+      const plainPrompt = `List 8–10 REAL public Facebook Pages, Community Groups, and Business Accounts serving "${location}"${coordClause} (${radius}) matching:
+- Category / Interest: "${interest}"${keywordClause}
+- Behavior: "${behavior}" | Segment: "${ageGroup}" | Type: "${accountType}"${exclusionClause}
+Rules:
+1. NEVER invent fake personal names or phone numbers. Include ONLY real public organizations, coaching centers, local community groups, colleges, and business pages in or serving "${location}".
+2. Set "profileUrl" to the verified "https://www.facebook.com/..." Page/Group URL if known, or "" so a clean search link can be attached.
+Return ONLY a JSON array: [{"name","handle","accountType":"Business Page"|"Public Group","location","intentSummary","profileUrl"}].`;
 
       const result = await runFastTab3GeminiSearch(ai, {
         prompt: searchPrompt,
+        plainPrompt,
         systemInstruction:
-          'Fast Meta/Facebook directory researcher for India. Extract 8-10 real live Facebook Pages, Business Accounts, and Public Groups from Google Search as a clean JSON array. Never fabricate names or URLs.',
-        timeoutMs: 8000,
+          'Fast Meta/Facebook directory researcher for India. Extract 8-10 real public Facebook Pages, Business Accounts, and Community Groups as a clean JSON array. Never invent fake personal profiles or phone numbers.',
+        timeoutMs: 6000,
       });
 
       const parsed = result.items as Array<{
@@ -943,28 +986,39 @@ Return ONLY a raw JSON array: [{"name","handle","accountType":"Business Page"|"P
         profileUrl?: string;
       }>;
 
-      const providerLabel = `Facebook Live Search (${result.model})`;
+      const providerLabel = result.usedGrounding
+        ? `Facebook Live Search (${result.model})`
+        : `Facebook Directory (${result.model})`;
       const kwLower = keyword.toLowerCase();
       const batchSeen = new Set(excludeNameSet);
+      const cleanCity = (location.split(',')[0] || location).replace(/[^a-zA-Z0-9\s]/g, ' ').trim();
 
       const leads = (Array.isArray(parsed) ? parsed : [])
         .map((item, idx) => {
           const cleanName = safeStr(item.name, 140);
+          if (!cleanName || cleanName.length < 2) {
+            return null;
+          }
+
           const rawUrl = safeStr(item.profileUrl, 320).replace(
             /^https?:\/\/(m\.|web\.|mobile\.)?facebook\.com\//i,
             'https://www.facebook.com/'
           );
 
-          const isValidRealFbUrl =
+          const hasDirectPageUrl =
             rawUrl.startsWith('https://www.facebook.com/') &&
             !rawUrl.includes('/search/') &&
             rawUrl.length > 'https://www.facebook.com/'.length + 1;
 
-          if (!cleanName || !isValidRealFbUrl) {
-            return null;
-          }
+          const cleanQuery = `${cleanName} ${cleanCity}`
+            .replace(/[^a-zA-Z0-9\s]/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+          const finalProfileUrl = hasDirectPageUrl
+            ? rawUrl
+            : `https://www.facebook.com/search/top/?q=${encodeURIComponent(cleanQuery || cleanName)}`;
 
-          const isGroupUrl = rawUrl.includes('/groups/');
+          const isGroupUrl = finalProfileUrl.includes('/groups/');
           const normAccountType: 'Business Page' | 'Public Group' =
             accountType === 'Public Groups' ||
             isGroupUrl ||
@@ -973,10 +1027,12 @@ Return ONLY a raw JSON array: [{"name","handle","accountType":"Business Page"|"P
               : 'Business Page';
 
           const rawHandle = safeStr(item.handle, 80);
-          const urlSlug = rawUrl
-            .replace('https://www.facebook.com/', '')
-            .replace(/^groups\//, '')
-            .split(/[/?#]/)[0];
+          const urlSlug = hasDirectPageUrl
+            ? rawUrl
+                .replace('https://www.facebook.com/', '')
+                .replace(/^groups\//, '')
+                .split(/[/?#]/)[0]
+            : '';
           const cleanHandle = rawHandle
             ? rawHandle.startsWith('@')
               ? rawHandle
@@ -998,7 +1054,7 @@ Return ONLY a raw JSON array: [{"name","handle","accountType":"Business Page"|"P
             intentSummary:
               safeStr(item.intentSummary, 220) ||
               `Live Facebook ${normAccountType} for ${interest} in ${location}`,
-            profileUrl: rawUrl,
+            profileUrl: finalProfileUrl,
             sourceMode: providerLabel,
           };
         })

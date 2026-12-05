@@ -81,7 +81,7 @@ function mapCategoryToOsmFilters(category: string): string[] {
 
 async function geocodeLocationQuick(location: string): Promise<{ lat: number; lng: number } | null> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 2800);
+  const timer = setTimeout(() => controller.abort(), 2000);
   try {
     const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=in&q=${encodeURIComponent(
       location
@@ -141,9 +141,9 @@ export async function queryOverpassLocalBusinesses(params: {
     unionParts.push(`nwr["name"]${tf}(around:${radiusMeters},${center.lat},${center.lng});`);
   }
 
-  const ql = `[out:json][timeout:5];(\n${unionParts.join('\n')}\n);out center 35;`;
+  const ql = `[out:json][timeout:4];(\n${unionParts.join('\n')}\n);out center 35;`;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 5200);
+  const timer = setTimeout(() => controller.abort(), 3600);
 
   try {
     const res = await fetch('https://overpass-api.de/api/interpreter', {
