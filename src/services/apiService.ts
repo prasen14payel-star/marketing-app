@@ -424,7 +424,7 @@ export const apiService = {
           sourceMode: string;
         }>;
         provider?: string;
-      }>('/api/leads/discover', params, 10500);
+      }>('/api/leads/discover', params, 13500);
 
       const safeLeads = filterUnseen(Array.isArray(data?.leads) ? data.leads : []);
       return {
@@ -445,7 +445,7 @@ export const apiService = {
           coords: params.coords,
           excludeNames: params.excludeNames,
           excludePhones: params.excludePhones,
-          limit: 10,
+          limit: 15,
         });
         const safeOsm = filterUnseen(osmLeads);
         if (safeOsm.length > 0) {

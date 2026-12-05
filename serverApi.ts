@@ -201,19 +201,24 @@ async function runFastTab3GeminiSearch(
     plainPrompt: string;
     systemInstruction: string;
     timeoutMs?: number;
+    groundingCapMs?: number;
   }
 ): Promise<{ items: Array<Record<string, unknown>>; model: string; usedGrounding: boolean }> {
-  const deadline = Date.now() + (params.timeoutMs ?? 6000);
+  const totalBudget = params.timeoutMs ?? 6000;
+  const deadline = Date.now() + totalBudget;
   const raceWithRemaining = async <T>(promise: Promise<T>, capMs?: number): Promise<T> => {
     const remaining = deadline - Date.now();
     if (remaining <= 150) {
-      throw new Error('Live search timeout (6s)');
+      throw new Error(`Live search timeout (${Math.round(totalBudget / 1000)}s)`);
     }
     const waitMs = capMs ? Math.min(capMs, remaining) : remaining;
     return Promise.race([
       promise,
       new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('Live search timeout (6s)')), waitMs)
+        setTimeout(
+          () => reject(new Error(`Live search timeout (${Math.round(totalBudget / 1000)}s)`)),
+          waitMs
+        )
       ),
     ]);
   };
@@ -221,7 +226,7 @@ async function runFastTab3GeminiSearch(
   const primaryModel = 'gemini-3.5-flash-lite';
   let lastErr: unknown;
 
-  // Step 1: Primary gemini-3.5-flash-lite with Google Search grounding (capped at 3.8s so 2.2s remains for fallback)
+  // Step 1: Primary gemini-3.5-flash-lite with Google Search grounding
   try {
     const response = await raceWithRemaining(
       ai.models.generateContent({
@@ -232,7 +237,7 @@ async function runFastTab3GeminiSearch(
           systemInstruction: params.systemInstruction,
         },
       }),
-      3800
+      params.groundingCapMs ?? 4200
     );
     const parsed = extractJsonArraySafe(response.text ?? '');
     if (parsed && parsed.length > 0) {
@@ -790,16 +795,17 @@ If the customer asks for a specific fee, timing, or policy NOT present in the Kn
         ? ` matching the specific name/keyword "${keyword}" (prioritize "${keyword}" listings)`
         : '';
 
-      const searchPrompt = `Find 8–10 REAL, currently operating "${category}" businesses/institutes${keywordClause} in "${location}", India${coordClause}.${exclusionClause}
+      const searchPrompt = `Use Google Search to find 10–12 REAL, currently operating "${category}" businesses, institutes, shops, clinics, or offices${keywordClause} in "${location}", India${coordClause} THAT HAVE PUBLICLY LISTED INDIAN PHONE NUMBERS.${exclusionClause}
 Rules:
-- Only real establishments observed in Google Search (Maps, Justdial, Sulekha, IndiaMART, official sites). NEVER invent names or numbers.
-- "phone": real 10-digit Indian mobile (starts 6/7/8/9) found in search results, or "" if unlisted.
+- Search Google Maps, Justdial, Sulekha, IndiaMART, Practo, and official local business websites for listings that display a real public 10-digit Indian mobile (starts 6/7/8/9) or Indian STD landline phone number.
+- ONLY return real establishments observed in search results, prioritizing listings WITH real public phone numbers. NEVER invent fake or placeholder digits like 9876543210.
+- Format "phone" as the clean 10-digit Indian number (e.g. "9830012345" or "03325521234" -> "3325521234"), or "" only if genuinely unavailable.
 Return ONLY a raw JSON array: [{"name","category","address","phone"}].`;
 
-      const plainPrompt = `List 8–10 REAL, publicly known "${category}" businesses, shops, coaching centers, clinics, or institutes operating in or near "${location}", India${coordClause}${keywordClause}.${exclusionClause}
+      const plainPrompt = `List 10–12 REAL, publicly known "${category}" businesses, institutes, shops, clinics, or offices operating in or near "${location}", India${coordClause}${keywordClause} that have publicly listed Indian helpline/contact phone numbers.${exclusionClause}
 Rules:
-- Include ONLY real-world local organizations/businesses known from public Indian directories (Justdial, Google Maps, Sulekha, Shiksha, official websites). NEVER fabricate fictional names.
-- For "phone", provide a real 10-digit Indian mobile/helpline number ONLY if you are certain it is publicly listed; otherwise set "phone": "" (never guess or pattern-generate digits).
+- Prioritize well-known real establishments in "${location}" whose 10-digit Indian mobile (starts 6/7/8/9) or STD landline contact numbers appear in public directories (Justdial, Google Maps, Sulekha, Shiksha, official websites). NEVER fabricate fake or sequential digits.
+- Format "phone" as clean digits (e.g. "9830012345"), or "" only if unknown.
 Return ONLY a JSON array: [{"name","category","address","phone"}].`;
 
       const overpassPromise = queryOverpassLocalBusinesses({
@@ -809,7 +815,7 @@ Return ONLY a JSON array: [{"name","category","address","phone"}].`;
         coords,
         excludeNames,
         excludePhones: Array.from(excludePhoneSet),
-        limit: 10,
+        limit: 15,
       });
 
       const hasGeminiKey = Boolean(getServerGeminiApiKey());
@@ -818,8 +824,9 @@ Return ONLY a JSON array: [{"name","category","address","phone"}].`;
             prompt: searchPrompt,
             plainPrompt,
             systemInstruction:
-              'Fast real-world Indian local business researcher. Extract up to 10 genuine operating local businesses as a clean JSON array. Never invent fake phone digits.',
-            timeoutMs: 6000,
+              'Real-world Indian local business phone directory researcher. Extract 10-12 genuine operating local businesses with their real publicly listed 10-digit Indian phone numbers as a clean JSON array. Prioritize entries with public phone numbers and never invent fake digits.',
+            timeoutMs: 8500,
+            groundingCapMs: 5600,
           })
         : Promise.reject(new Error('GEMINI_API_KEY is not configured in server environment secrets.'));
 
@@ -841,7 +848,7 @@ Return ONLY a JSON array: [{"name","category","address","phone"}].`;
         geminiUsedGrounding = geminiSettled.value.usedGrounding;
         geminiLeads = geminiSettled.value.items.map((item, idx) => {
           const cleanName = safeStr(item.name, 140);
-          const phone = isVerifiedRealIndianMobile(safeStr(item.phone, 25));
+          const phone = isVerifiedRealIndianMobile(safeStr(item.phone, 40));
           return {
             id: `gsearch_${Date.now()}_${idx}`,
             name: cleanName,
@@ -861,7 +868,7 @@ Return ONLY a JSON array: [{"name","category","address","phone"}].`;
       const batchSeenNames = new Set(excludeNameSet);
       const batchSeenPhones = new Set(excludePhoneSet);
 
-      const merged = [...geminiLeads, ...osmLeads]
+      const deduped = [...geminiLeads, ...osmLeads]
         .filter((item) => {
           if (!item.name) return false;
           const nk = item.name.toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -872,13 +879,18 @@ Return ONLY a JSON array: [{"name","category","address","phone"}].`;
           return true;
         })
         .sort((a, b) => {
-          const aKw = kwLower && a.name.toLowerCase().includes(kwLower) ? 10 : 0;
-          const bKw = kwLower && b.name.toLowerCase().includes(kwLower) ? 10 : 0;
-          const aPh = a.phone ? 5 : 0;
-          const bPh = b.phone ? 5 : 0;
-          return bKw + bPh - (aKw + aPh);
-        })
-        .slice(0, 12);
+          const aPhoneScore = a.phone ? (/^[6-9]/.test(a.phone) ? 120 : 90) : 0;
+          const bPhoneScore = b.phone ? (/^[6-9]/.test(b.phone) ? 120 : 90) : 0;
+          const aKw = kwLower && a.name.toLowerCase().includes(kwLower) ? 25 : 0;
+          const bKw = kwLower && b.name.toLowerCase().includes(kwLower) ? 25 : 0;
+          return bPhoneScore + bKw - (aPhoneScore + aKw);
+        });
+
+      const withPhone = deduped.filter((item) => Boolean(item.phone));
+      const merged =
+        withPhone.length >= 6
+          ? withPhone.slice(0, 12)
+          : [...withPhone, ...deduped.filter((item) => !item.phone)].slice(0, 12);
 
       if (merged.length === 0 && geminiErr) {
         const status = getErrorStatus(geminiErr);

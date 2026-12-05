@@ -1,4 +1,4 @@
-import { useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   BellRing,
   CheckCircle2,
@@ -18,9 +18,16 @@ import {
   storageService,
 } from '../../services/storageService';
 
+export interface WhatsappPrefillBatch {
+  contacts: Array<{ name: string; phone: string }>;
+  messageTemplate?: string;
+  token: number;
+}
+
 interface WhatsappOutreachTabProps {
   business: BusinessProfile;
   leads: LeadRecord[];
+  prefilledBatch?: WhatsappPrefillBatch | null;
   onLeadsChanged: () => void;
   onCampaignLogged: () => void;
   onNotify: (type: 'success' | 'error' | 'info', title: string, desc?: string) => void;
@@ -29,6 +36,7 @@ interface WhatsappOutreachTabProps {
 export function WhatsappOutreachTab({
   business,
   leads,
+  prefilledBatch,
   onLeadsChanged,
   onCampaignLogged,
   onNotify,
@@ -46,6 +54,7 @@ export function WhatsappOutreachTab({
 
   // Bulk WhatsApp & SMS Campaign
   const [csvContacts, setCsvContacts] = useState<Array<{ name: string; phone: string }>>([]);
+  const [importedLabel, setImportedLabel] = useState<string>('Uploaded CSV');
   const [useSavedLeads, setUseSavedLeads] = useState(true);
   const [bulkChannel, setBulkChannel] = useState<'WhatsApp' | 'SMS' | 'WhatsApp + SMS'>('WhatsApp');
   const [offerVar, setOfferVar] = useState('20% Early-Bird Discount');
@@ -57,6 +66,16 @@ export function WhatsappOutreachTab({
   const [sentProgress, setSentProgress] = useState(0);
   const [sentTotal, setSentTotal] = useState(0);
   const stopFlagRef = useRef(false);
+
+  useEffect(() => {
+    if (!prefilledBatch || prefilledBatch.contacts.length === 0) return;
+    setCsvContacts(prefilledBatch.contacts);
+    setImportedLabel('Selected from Lead Finder');
+    setUseSavedLeads(false);
+    if (prefilledBatch.messageTemplate?.trim()) {
+      setBulkTemplate(prefilledBatch.messageTemplate);
+    }
+  }, [prefilledBatch]);
 
   function computeReminderAt(rule: LeadRecord['reminderRule']): string | undefined {
     const now = Date.now();
@@ -146,6 +165,7 @@ export function WhatsappOutreachTab({
         }
       }
       setCsvContacts(parsed);
+      setImportedLabel('Uploaded CSV');
       setUseSavedLeads(false);
       onNotify('success', `Imported ${parsed.length} contacts from CSV`);
     };
@@ -349,7 +369,9 @@ export function WhatsappOutreachTab({
                 className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
               >
                 <option value="saved">Saved CRM Leads ({leads.length})</option>
-                <option value="csv">Uploaded CSV ({csvContacts.length})</option>
+                <option value="csv">
+                  {importedLabel} ({csvContacts.length})
+                </option>
               </select>
             </div>
 

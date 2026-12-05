@@ -1,5 +1,6 @@
 /**
  * Free OpenStreetMap Nominatim + Overpass API helper for instant local business discovery.
+ * Prioritizes real publicly tagged phone / contact:phone / contact:mobile / contact:whatsapp numbers.
  * Zero API keys or paid billing required. Safe to run in both Node.js (server) and browser.
  */
 
@@ -12,27 +13,94 @@ export interface OverpassDiscoveredLead {
   sourceMode: string;
 }
 
+const BANNED_NUMBERS = new Set([
+  '9876543210',
+  '1234567890',
+  '9876500000',
+  '9999999999',
+  '8888888888',
+  '7777777777',
+  '6666666666',
+  '9123456789',
+  '8123456789',
+  '9012345678',
+  '0000000000',
+  '1111111111',
+  '2222222222',
+  '3333333333',
+  '4444444444',
+  '5555555555',
+]);
+
+function isClean10DigitCandidate(digits: string, allowLandline: boolean): boolean {
+  if (!/^\d{10}$/.test(digits)) return false;
+  if (allowLandline) {
+    if (!/^[1-9]\d{9}$/.test(digits)) return false;
+  } else {
+    if (!/^[6-9]\d{9}$/.test(digits)) return false;
+  }
+  if (/^(\d)\1{9}$/.test(digits)) return false;
+  if (/^[1-9]0{9}$/.test(digits)) return false;
+  if (/^(\d{2})\1{4}$/.test(digits)) return false;
+  if (BANNED_NUMBERS.has(digits)) return false;
+  if (digits.includes('1234567') || digits.includes('9876543')) return false;
+  return true;
+}
+
+function normalizeSegmentTo10Digits(segment: string): string {
+  let digits = segment.replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('0091') && digits.length >= 14) {
+    digits = digits.slice(4);
+  } else if (digits.startsWith('91') && digits.length === 12) {
+    digits = digits.slice(2);
+  }
+  while (digits.startsWith('0') && digits.length > 10) {
+    digits = digits.slice(1);
+  }
+  if (digits.length > 10 && digits.startsWith('91')) {
+    const tail = digits.slice(2);
+    if (tail.length === 10) digits = tail;
+  }
+  return digits.length === 10 ? digits : '';
+}
+
+/**
+ * Extracts a real, publicly listed 10-digit Indian phone number (mobile starting 6-9 preferred,
+ * or 10-digit Indian STD+landline such as 332552XXXX) from free-form text or OSM tags.
+ */
 export function isVerifiedRealIndianMobile(raw: string): string {
-  const digits = String(raw || '').replace(/\D/g, '').slice(-10);
-  if (!/^[6-9]\d{9}$/.test(digits)) return '';
-  if (/^(\d)\1{9}$/.test(digits)) return '';
-  if (/^[6-9]0{9}$/.test(digits)) return '';
-  if (/^(\d{2})\1{4}$/.test(digits)) return '';
-  const banned = new Set([
-    '9876543210',
-    '1234567890',
-    '9876543211',
-    '9876500000',
-    '9999999999',
-    '8888888888',
-    '7777777777',
-    '6666666666',
-    '9123456789',
-    '8123456789',
-    '9012345678',
-  ]);
-  if (banned.has(digits)) return '';
-  return digits;
+  const input = String(raw || '').trim();
+  if (!input) return '';
+
+  // Split multi-number fields like "+91 98300 12345 / 033-2552-1234" safely
+  const segments = input
+    .split(/[,;/|\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  // Also check regex matches inside unseparated strings
+  const regexMatches =
+    input.match(/(?:(?:\+?91|0091|0)[\s.-]*)?\d[\d\s.-]{8,14}\d/g) ?? [];
+  const candidates = [...segments, ...regexMatches];
+
+  // Pass 1: Prefer valid 10-digit Indian mobile numbers (starts 6, 7, 8, or 9)
+  for (const seg of candidates) {
+    const norm = normalizeSegmentTo10Digits(seg);
+    if (norm && isClean10DigitCandidate(norm, false)) {
+      return norm;
+    }
+  }
+
+  // Pass 2: Fallback to valid 10-digit Indian STD landline numbers (e.g. 033-2552-1234 -> 3325521234)
+  for (const seg of candidates) {
+    const norm = normalizeSegmentTo10Digits(seg);
+    if (norm && isClean10DigitCandidate(norm, true)) {
+      return norm;
+    }
+  }
+
+  return '';
 }
 
 function mapCategoryToOsmFilters(category: string): string[] {
@@ -79,9 +147,16 @@ function mapCategoryToOsmFilters(category: string): string[] {
   ];
 }
 
+function extractCategoryKeywords(category: string): string[] {
+  return category
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 3 && !['and', 'the', 'for', 'own', 'your', 'type'].includes(w));
+}
+
 async function geocodeLocationQuick(location: string): Promise<{ lat: number; lng: number } | null> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 2000);
+  const timer = setTimeout(() => controller.abort(), 2200);
   try {
     const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=in&q=${encodeURIComponent(
       location
@@ -127,23 +202,34 @@ export async function queryOverpassLocalBusinesses(params: {
   if (!center) return [];
 
   const keywordClean = (params.keyword || '').trim().replace(/["\\[\]()]/g, ' ').trim();
-  const radiusMeters = keywordClean ? 6500 : 4500;
+  const phoneRadiusMeters = keywordClean ? 9500 : 7500;
   const tagFilters = mapCategoryToOsmFilters(params.category);
 
   const unionParts: string[] = [];
   if (keywordClean) {
     const safeRegex = keywordClean.replace(/[^a-zA-Z0-9\s]/g, '').trim();
     if (safeRegex.length >= 2) {
-      unionParts.push(`nwr["name"~"${safeRegex}",i](around:${radiusMeters},${center.lat},${center.lng});`);
+      unionParts.push(`nwr["name"~"${safeRegex}",i](around:${phoneRadiusMeters},${center.lat},${center.lng});`);
     }
   }
+
+  // Explicitly prioritize nodes/ways that carry real phone / contact:phone / contact:mobile / contact:whatsapp tags
   for (const tf of tagFilters.slice(0, 3)) {
-    unionParts.push(`nwr["name"]${tf}(around:${radiusMeters},${center.lat},${center.lng});`);
+    unionParts.push(`nwr["name"]${tf}["phone"](around:${phoneRadiusMeters},${center.lat},${center.lng});`);
+    unionParts.push(`nwr["name"]${tf}["contact:phone"](around:${phoneRadiusMeters},${center.lat},${center.lng});`);
+    unionParts.push(`nwr["name"]${tf}["contact:mobile"](around:${phoneRadiusMeters},${center.lat},${center.lng});`);
+    unionParts.push(`nwr["name"]${tf}["contact:whatsapp"](around:${phoneRadiusMeters},${center.lat},${center.lng});`);
   }
 
-  const ql = `[out:json][timeout:4];(\n${unionParts.join('\n')}\n);out center 35;`;
+  // Also fetch general phone-tagged establishments near coordinates for broad local coverage
+  unionParts.push(`nwr["name"]["phone"](around:5500,${center.lat},${center.lng});`);
+  unionParts.push(`nwr["name"]["contact:phone"](around:5500,${center.lat},${center.lng});`);
+  unionParts.push(`nwr["name"]["contact:mobile"](around:5500,${center.lat},${center.lng});`);
+  unionParts.push(`nwr["name"]["contact:whatsapp"](around:5500,${center.lat},${center.lng});`);
+
+  const ql = `[out:json][timeout:4];(\n${unionParts.join('\n')}\n);out center 60;`;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 3600);
+  const timer = setTimeout(() => controller.abort(), 4200);
 
   try {
     const res = await fetch('https://overpass-api.de/api/interpreter', {
@@ -171,7 +257,9 @@ export async function queryOverpassLocalBusinesses(params: {
     );
 
     const kwLower = keywordClean.toLowerCase();
+    const catWords = extractCategoryKeywords(params.category);
     const seen = new Set<string>();
+    const seenPhones = new Set<string>();
     const results: Array<OverpassDiscoveredLead & { score: number }> = [];
 
     for (const el of data.elements ?? []) {
@@ -189,7 +277,7 @@ export async function queryOverpassLocalBusinesses(params: {
         tags.phone ||
         '';
       const phone = isVerifiedRealIndianMobile(rawPhone);
-      if (phone && excludePhoneSet.has(phone)) continue;
+      if (phone && (excludePhoneSet.has(phone) || seenPhones.has(phone))) continue;
 
       const addrParts = [
         tags['addr:housenumber'],
@@ -204,14 +292,17 @@ export async function queryOverpassLocalBusinesses(params: {
       const address = addrParts.length > 0 ? addrParts.join(', ') : params.location;
       const osmCat =
         tags.amenity || tags.shop || tags.office || tags.healthcare || params.category;
+      const haystack = `${name} ${osmCat} ${tags.description || ''}`.toLowerCase();
+      const catMatch = catWords.some((w) => haystack.includes(w));
 
       let score = 0;
-      if (phone) score += 10;
-      if (kwLower && name.toLowerCase().includes(kwLower)) score += 20;
-      if (kwLower && osmCat.toLowerCase().includes(kwLower)) score += 8;
+      if (phone) score += /^[6-9]/.test(phone) ? 100 : 80;
+      if (kwLower && name.toLowerCase().includes(kwLower)) score += 40;
+      if (catMatch) score += 25;
       if (addrParts.length >= 2) score += 3;
 
       seen.add(nk);
+      if (phone) seenPhones.add(phone);
       results.push({
         id: `osm_${el.id}`,
         name,
@@ -224,7 +315,7 @@ export async function queryOverpassLocalBusinesses(params: {
     }
 
     results.sort((a, b) => b.score - a.score);
-    return results.slice(0, params.limit ?? 10).map(({ score: _s, ...rest }) => rest);
+    return results.slice(0, params.limit ?? 15).map(({ score: _s, ...rest }) => rest);
   } catch {
     return [];
   } finally {

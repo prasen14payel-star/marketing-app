@@ -19,7 +19,6 @@ import {
 import type { BusinessProfile, LeadRecord } from '../../types';
 import { apiService } from '../../services/apiService';
 import { formatFriendlyGeminiError } from '../../utils/errorFormatter';
-import { sanitizeFacebookQuery } from '../../services/facebookAudienceGenerator';
 import { normalizeIndianMobile, storageService } from '../../services/storageService';
 import { MapPinPickerModal, type PickedCoordinates } from '../MapPinPickerModal';
 import { FacebookAudiencePanel } from './FacebookAudiencePanel';
@@ -47,6 +46,10 @@ interface LeadFinderTabProps {
   loggedInMobile?: string;
   onLeadsAdded: () => void;
   onCampaignLogged: () => void;
+  onSendToTab4?: (
+    contacts: Array<{ name: string; phone: string }>,
+    messageTemplate: string
+  ) => void;
   onNotify: (type: 'success' | 'error' | 'info', title: string, desc?: string) => void;
 }
 
@@ -78,6 +81,7 @@ export function LeadFinderTab({
   loggedInMobile,
   onLeadsAdded,
   onCampaignLogged,
+  onSendToTab4,
   onNotify,
 }: LeadFinderTabProps) {
   const [finderMode, setFinderMode] = useState<'whatsapp' | 'facebook'>('whatsapp');
@@ -289,6 +293,49 @@ export function LeadFinderTab({
     storageService.saveManyLeads(records);
     onLeadsAdded();
     onNotify('success', `Saved ${records.length} leads`, 'Added to your Lead & Reminder CRM.');
+  }
+
+  function handleSendSelectedToTab4() {
+    const chosen = results.filter(
+      (r) => selectedIds.has(r.id) && normalizeIndianMobile(r.phone).length === 10
+    );
+    if (chosen.length === 0) {
+      onNotify(
+        'error',
+        'Select numbered leads first',
+        'Check at least one lead with a 10-digit phone number to send in Tab 4.'
+      );
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const records: LeadRecord[] = chosen.map((c, idx) => ({
+      id: `lead_loc_${Date.now()}_${c.phone || idx}`,
+      businessId: business.id,
+      name: c.name,
+      phone: normalizeIndianMobile(c.phone),
+      category: c.category,
+      address: c.address,
+      source: 'Location Finder',
+      interest: `${c.category} in ${location}`,
+      reminderRule: '24 Hours',
+      reminderAt: new Date(Date.now() + 24 * 3600 * 1000).toISOString(),
+      reminderMessage: personalizeMessage(outreachMsg, c),
+      reminderStatus: 'Pending',
+      createdAt: now,
+    }));
+    storageService.saveManyLeads(records);
+    onLeadsAdded();
+
+    if (onSendToTab4) {
+      onSendToTab4(
+        chosen.map((c) => ({
+          name: c.name,
+          phone: normalizeIndianMobile(c.phone),
+        })),
+        outreachMsg
+      );
+    }
   }
 
   async function handleGenerateOutreachAi() {
@@ -602,16 +649,19 @@ export function LeadFinderTab({
               htmlFor="lead-finder-keyword"
               className="block text-xs font-semibold text-slate-700 mb-1"
             >
-              🔍 Business / Page / Person Name or Keyword (Optional)
+              🔍 Business / Shop Name or Keyword (Optional)
             </label>
             <input
               id="lead-finder-keyword"
               type="text"
               value={searchKeyword}
               onChange={(e) => setSearchKeyword(e.target.value)}
-              placeholder='Type a specific shop, institute, person name or keyword (e.g. "Computer", "Coaching", "Academy", "Sharma")'
+              placeholder='Optional — leave blank for all local businesses with phone numbers, or type e.g. "Computer", "Academy", "Clinic"'
               className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
             />
+            <p className="mt-1 text-[11px] text-slate-500">
+              Optional — leave blank for all local businesses with phone numbers
+            </p>
           </div>
 
           <div className="lg:col-span-3">
@@ -684,7 +734,7 @@ export function LeadFinderTab({
               </h3>
               <p className="text-xs text-amber-900 break-words">{liveError}</p>
               <p className="text-xs text-amber-800">
-                You can also open live Google Maps and Facebook directory results directly below:
+                You can also open live Google Maps and Justdial phone directory results directly below:
               </p>
             </div>
           </div>
@@ -702,16 +752,14 @@ export function LeadFinderTab({
               <ExternalLink className="h-3 w-3" />
             </a>
             <a
-              href={`https://www.facebook.com/search/top/?q=${encodeURIComponent(
-                sanitizeFacebookQuery(
-                  `${searchKeyword.trim() || activeCategory || 'Business'} ${location.split(',')[0] || location}`
-                )
+              href={`https://www.google.com/search?q=${encodeURIComponent(
+                `${searchKeyword.trim() || activeCategory || 'Business'} ${location.trim()} phone number Justdial`
               )}`}
               target="_blank"
               rel="noreferrer"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-50"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-50"
             >
-              Open Live Facebook Search
+              Open Justdial Phone Directory
               <ExternalLink className="h-3 w-3" />
             </a>
           </div>
@@ -768,7 +816,7 @@ export function LeadFinderTab({
                     <th className="px-3 py-2.5 font-semibold">Establishment</th>
                     <th className="px-3 py-2.5 font-semibold">Address</th>
                     <th className="px-3 py-2.5 font-semibold">Phone / WhatsApp</th>
-                    <th className="px-3 py-2.5 font-semibold text-right">Direct</th>
+                    <th className="px-3 py-2.5 font-semibold text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
@@ -789,27 +837,35 @@ export function LeadFinderTab({
                       <td className="px-3 py-2.5 text-slate-600">{lead.address}</td>
                       <td className="px-3 py-2.5 whitespace-nowrap">
                         {lead.phone ? (
-                          <span className="font-mono tabular-nums font-medium text-slate-900">
-                            +91 {lead.phone}
+                          <span className="font-mono tabular-nums font-semibold text-slate-900">
+                            +91 {lead.phone.slice(0, 5)} {lead.phone.slice(5)}
                           </span>
                         ) : (
-                          <span className="text-[11px] font-medium text-slate-500">
-                            View Listing / Direct Search
+                          <span className="text-[11px] font-medium text-slate-400">
+                            Number Unlisted
                           </span>
                         )}
                       </td>
                       <td className="px-3 py-2.5 text-right whitespace-nowrap">
                         {lead.phone ? (
-                          <a
-                            href={`https://wa.me/91${lead.phone}?text=${encodeURIComponent(
-                              personalizeMessage(outreachMsg, lead)
-                            )}`}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="text-xs font-semibold text-emerald-700 hover:underline"
-                          >
-                            WhatsApp
-                          </a>
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            <a
+                              href={`https://wa.me/91${lead.phone}?text=${encodeURIComponent(
+                                personalizeMessage(outreachMsg, lead)
+                              )}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700 transition-colors"
+                            >
+                              💬 WhatsApp
+                            </a>
+                            <a
+                              href={`tel:+91${lead.phone}`}
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-800 hover:bg-slate-50 transition-colors"
+                            >
+                              📞 Call
+                            </a>
+                          </div>
                         ) : (
                           <div className="inline-flex items-center justify-end gap-2">
                             <a
@@ -831,18 +887,6 @@ export function LeadFinderTab({
                               className="text-[11px] font-semibold text-amber-700 hover:underline"
                             >
                               Justdial
-                            </a>
-                            <a
-                              href={`https://www.facebook.com/search/top/?q=${encodeURIComponent(
-                                sanitizeFacebookQuery(
-                                  `${lead.name} ${location.split(',')[0] || location}`
-                                )
-                              )}`}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="text-[11px] font-semibold text-indigo-700 hover:underline"
-                            >
-                              FB
                             </a>
                           </div>
                         )}
@@ -902,15 +946,29 @@ export function LeadFinderTab({
               </div>
             )}
 
-            <button
-              type="button"
-              onClick={handleBulkSendSelected}
-              disabled={sendingBulk || selectedIds.size === 0}
-              className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-blue-700 px-4 py-2.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60"
-            >
-              <Send className="h-3.5 w-3.5" />
-              Trigger Bulk WhatsApp / SMS ({selectedIds.size} selected)
-            </button>
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={handleBulkSendSelected}
+                disabled={sendingBulk || selectedIds.size === 0}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+              >
+                <Send className="h-3.5 w-3.5" />
+                Trigger Bulk WhatsApp Queue ({selectedIds.size} selected)
+              </button>
+
+              {onSendToTab4 && (
+                <button
+                  type="button"
+                  onClick={handleSendSelectedToTab4}
+                  disabled={selectedIds.size === 0}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-blue-700 px-4 py-2.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  Send Selected in Tab 4: WhatsApp &amp; Bulk SMS ({selectedIds.size})
+                </button>
+              )}
+            </div>
 
             {/* Private 1-to-1 WhatsApp Dispatch Queue */}
             {privateQueue.length > 0 && (

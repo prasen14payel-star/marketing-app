@@ -44,7 +44,10 @@ import { DigitalCardView } from './components/DigitalCardView';
 import { ContentStudioTab } from './components/tabs/ContentStudioTab';
 import { SocialAutopilotTab } from './components/tabs/SocialAutopilotTab';
 import { LeadFinderTab } from './components/tabs/LeadFinderTab';
-import { WhatsappOutreachTab } from './components/tabs/WhatsappOutreachTab';
+import {
+  WhatsappOutreachTab,
+  type WhatsappPrefillBatch,
+} from './components/tabs/WhatsappOutreachTab';
 import { CustomNoticesTab } from './components/tabs/CustomNoticesTab';
 import { AutoReplyQrTab } from './components/tabs/AutoReplyQrTab';
 import { FestivalAnalyticsTab } from './components/tabs/FestivalAnalyticsTab';
@@ -116,9 +119,10 @@ export default function App() {
     storageService.getAdminSettings()
   );
 
-  // Cross-tab prefill when sending from Studio to Social Auto-Post
+  // Cross-tab prefill when sending from Studio to Social Auto-Post or Lead Finder to Tab 4
   const [socialPrefillCaption, setSocialPrefillCaption] = useState<string | undefined>();
   const [socialPrefillImage, setSocialPrefillImage] = useState<string | undefined>();
+  const [tab4PrefillBatch, setTab4PrefillBatch] = useState<WhatsappPrefillBatch | null>(null);
 
   // Reactive Business-Scoped Data
   const activeBusiness =
@@ -751,6 +755,19 @@ export default function App() {
                     loggedInMobile={currentMobile}
                     onLeadsAdded={() => refreshBusinessData(activeBusiness.id)}
                     onCampaignLogged={() => refreshBusinessData(activeBusiness.id)}
+                    onSendToTab4={(contacts, messageTemplate) => {
+                      setTab4PrefillBatch({
+                        contacts,
+                        messageTemplate,
+                        token: Date.now(),
+                      });
+                      setActiveTab('whatsapp');
+                      notify(
+                        'success',
+                        `Loaded ${contacts.length} contacts in Tab 4`,
+                        'Ready to dispatch bulk WhatsApp / SMS campaign.'
+                      );
+                    }}
                     onNotify={notify}
                   />
                 )}
@@ -760,6 +777,7 @@ export default function App() {
                     key={`wa_${activeBusiness.id}`}
                     business={activeBusiness}
                     leads={leads}
+                    prefilledBatch={tab4PrefillBatch}
                     onLeadsChanged={() => refreshBusinessData(activeBusiness.id)}
                     onCampaignLogged={() => refreshBusinessData(activeBusiness.id)}
                     onNotify={notify}
